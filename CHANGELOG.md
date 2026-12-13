@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.7] - 2026-12-12
+
+### Security
+- 🔒 **Dependency fixes** - Updated Tauri to 2.13 and the Rust libraries under it, including fixes for JSON parsing (serde_json), URL handling (url) and cookies (cookie) published in security advisories
+
 ## [2.5.6] - 2026-11-20
 
 ### Changed
