@@ -31,6 +31,23 @@ impl Deref for Window {
     }
 }
 impl Source {
+    pub fn copy_with_edit(
+        &self,
+        out: &mut File,
+        range: std::ops::Range<u64>,
+        replacement: &str,
+    ) -> io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let mut input = self.file.try_clone()?;
+        input.seek(SeekFrom::Start(0))?;
+        if io::copy(&mut Read::by_ref(&mut input).take(range.start), out)? != range.start {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        out.write_all(replacement.as_bytes())?;
+        input.seek(SeekFrom::Start(range.end))?;
+        io::copy(&mut input, out)?;
+        Ok(())
+    }
     pub fn open(path: &Path, lines: bool) -> io::Result<Arc<Self>> {
         let mut opts = File::options();
         opts.read(true);
@@ -143,9 +160,30 @@ impl Cursor {
             if self.peek().is_none() {
                 return Ok(None);
             }
-            if checkpoint.record > 0 && self.pos.line == checkpoint.line {
-                return Err(format!("Extra value on line {}", self.pos.line));
-            }
+            // A malformed line is still one navigable, repairable record.
+            let mut limit = 4 << 20;
+            let len = loop {
+                let remaining = &self.buf[self.local()..];
+                if let Some(n) = remaining.iter().position(|b| *b == b'\n') {
+                    break n;
+                }
+                if self.base + self.buf.len() as u64 >= self.source.len {
+                    break remaining.len();
+                }
+                if limit > 64 << 20 {
+                    return Err("Individual line exceeds the 64 MiB read window".into());
+                }
+                self.refill(limit)?;
+                limit *= 2;
+            };
+            let i = self.local();
+            let raw = std::str::from_utf8(&self.buf[i..i + len])
+                .map_err(|e| e.to_string())?
+                .trim_end_matches(['\r', ' ', '\t']);
+            let pos = self.pos;
+            self.pos.record += 1;
+            self.pos.offset += len as u64;
+            return Ok(Some((pos, raw)));
         } else if self.peek() == Some(b']') {
             self.pos.offset += 1;
             self.whitespace()?;
@@ -188,11 +226,9 @@ impl Cursor {
         };
         let i = self.local();
         let raw = std::str::from_utf8(&self.buf[i..i + len]).map_err(|e| e.to_string())?;
-        if lines && raw.contains('\n') {
-            return Err(format!("Multiline record on line {}", self.pos.line));
-        }
         let pos = Position {
             line: self.pos.line,
+            offset: self.pos.offset,
             ..checkpoint
         };
         self.pos.record += 1;

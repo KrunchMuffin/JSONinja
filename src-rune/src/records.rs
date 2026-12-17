@@ -1,5 +1,5 @@
 use crate::source::{Cursor, Position, Source};
-use crate::tree::Tree;
+use crate::tree::{Scope, Tree};
 use std::{
     path::Path,
     sync::{
@@ -15,6 +15,7 @@ const STEP: usize = 1000;
 struct Index {
     points: Vec<(usize, Position)>,
     count: usize,
+    bad: usize,
     error: Option<String>,
     pending: Option<Receiver<Batch>>,
     elapsed: f64,
@@ -23,6 +24,7 @@ struct Index {
 struct Batch {
     points: Vec<(usize, Position)>,
     count: usize,
+    bad: usize,
     finished: Option<Result<(), String>>,
     elapsed: f64,
 }
@@ -34,12 +36,19 @@ fn label(lines: bool, p: Position) -> String {
     }
 }
 fn append(t: &mut Tree, lines: bool, p: Position, raw: &str) -> Result<(), String> {
-    let key = label(lines, p);
-    let v = serde_json::from_str(raw).map_err(|e| format!("{key}: {e}"))?;
+    let mut key = label(lines, p);
+    let v = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) if lines => {
+            key.push_str(" (unreadable)");
+            serde_json::Value::String(raw.to_owned())
+        }
+        Err(e) => return Err(format!("{key}: {e}")),
+    };
     t.push(key, v, None, 0);
     Ok(())
 }
-fn matches(lines: bool, p: Position, raw: &str, q: &str) -> Result<bool, String> {
+fn matches(lines: bool, p: Position, raw: &str, q: &str, scope: &Scope) -> Result<bool, String> {
     if q.is_empty() {
         return Ok(true);
     }
@@ -53,11 +62,11 @@ fn matches(lines: bool, p: Position, raw: &str, q: &str) -> Result<bool, String>
     }
     let mut t = Tree::default();
     append(&mut t, lines, p, raw)?;
-    t.filter(q);
+    t.scoped(q, scope);
     Ok(!t.visible.is_empty())
 }
 impl Index {
-    fn scan(source: Arc<Source>, start: Position, q: String) -> Self {
+    fn scan(source: Arc<Source>, start: Position, q: String, scope: Scope) -> Self {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let start_time = Instant::now();
@@ -65,6 +74,7 @@ impl Index {
             let mut batch = Batch::default();
             let mut prev = 0;
             let mut count = 0;
+            let mut bad = 0;
             let mut next = 0;
             let result = (|| -> Result<(), String> {
                 loop {
@@ -72,7 +82,10 @@ impl Index {
                     let Some((p, raw)) = cursor.next()? else {
                         break;
                     };
-                    if matches(source.lines, p, raw, &q)? {
+                    if source.lines && serde_json::from_str::<serde::de::IgnoredAny>(raw).is_err() {
+                        bad += 1
+                    }
+                    if matches(source.lines, p, raw, &q, &scope)? {
                         if (count == 0 && !q.is_empty())
                             || (count > 0 && (count % STEP == 0 || pos.offset - prev >= 1 << 20))
                         {
@@ -84,6 +97,7 @@ impl Index {
                     // Dropping a document or starting another search cancels this worker.
                     if p.record >= next {
                         next = p.record + 16384;
+                        batch.bad = bad;
                         batch.count = count;
                         if tx.send(std::mem::take(&mut batch)).is_err() {
                             return Ok(());
@@ -94,6 +108,7 @@ impl Index {
             })();
             batch.finished = Some(result);
             batch.elapsed = start_time.elapsed().as_secs_f64();
+            batch.bad = bad;
             batch.count = count;
             let _ = tx.send(batch);
         });
@@ -111,6 +126,7 @@ impl Index {
             match rx.try_recv() {
                 Ok(b) => {
                     changed = true;
+                    self.bad = b.bad;
                     self.count = self.count.max(b.count);
                     self.points.extend(b.points);
                     if let Some(result) = b.finished {
@@ -132,6 +148,7 @@ impl Index {
     }
 }
 pub struct Records {
+    pub scope: Scope,
     #[cfg(test)]
     _dir: Option<tempfile::TempDir>,
     source: Arc<Source>,
@@ -175,7 +192,7 @@ impl Records {
                 append(&mut tree, lines, p, raw)?;
             }
             tree.filter("");
-            let mut index = Index::scan(file.clone(), first, String::new());
+            let mut index = Index::scan(file.clone(), first, String::new(), Scope::default());
             index.count = limit;
             // The first window is navigable even before the worker gets CPU time.
             index.points.push((0, first));
@@ -184,6 +201,7 @@ impl Records {
                 Some(Self {
                     #[cfg(test)]
                     _dir: None,
+                    scope: Scope::default(),
                     source: file,
                     first,
                     index,
@@ -204,6 +222,9 @@ impl Records {
     }
     pub fn count(&self) -> usize {
         self.active().count
+    }
+    pub fn bad(&self) -> usize {
+        self.index.bad
     }
     pub fn busy(&self) -> bool {
         self.active().pending.is_some()
@@ -240,15 +261,85 @@ impl Records {
             let Some((p, raw)) = c.next()? else {
                 return Err("File ended before the indexed position".into());
             };
-            if matches(self.source.lines, p, raw, &needle)? {
+            if matches(self.source.lines, p, raw, &needle, &self.scope)? {
                 if ordinal >= start {
                     append(&mut t, self.source.lines, p, raw)?
                 }
                 ordinal += 1;
             }
         }
-        t.filter(q);
+        t.scoped(q, &self.scope);
         Ok(t)
+    }
+    pub fn record(
+        &self,
+        ordinal: usize,
+        q: &str,
+    ) -> Result<(std::ops::Range<u64>, String), String> {
+        let index = self.active();
+        if ordinal >= index.count {
+            return Err("Record unavailable".into());
+        }
+        let (mut at, pos) = index.points[index.points.partition_point(|(i, _)| *i <= ordinal) - 1];
+        let mut c = Cursor::new(self.source.clone(), pos);
+        let needle = q.to_lowercase();
+        while let Some((p, raw)) = c.next()? {
+            if matches(self.source.lines, p, raw, &needle, &self.scope)? {
+                if at == ordinal {
+                    return Ok((p.offset..p.offset + raw.len() as u64, raw.into()));
+                }
+                at += 1
+            }
+        }
+        Err("Record unavailable".into())
+    }
+    pub fn write_copy(
+        &self,
+        target: &Path,
+        range: std::ops::Range<u64>,
+        text: &str,
+    ) -> Result<(), String> {
+        if self.source.lines && text.contains(['\n', '\r']) {
+            return Err("A JSON Lines record must fit on one line.".into());
+        }
+        serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(|e| e.to_string())?;
+        crate::storage::atomic(target, |out| self.source.copy_with_edit(out, range, text))
+            .map_err(|e| e.to_string())
+    }
+    pub fn export(&self, path: std::path::PathBuf, pretty: bool) -> Receiver<Result<(), String>> {
+        let (send, receive) = mpsc::channel();
+        let file = self.source.clone();
+        let first = self.first;
+        std::thread::spawn(move || {
+            use std::io::{BufWriter, Write};
+            let job = crate::storage::atomic(&path, |out| {
+                let mut out = BufWriter::new(out);
+                let mut cursor = Cursor::new(file, first);
+                out.write_all(b"[")?;
+                while let Some((pos, raw)) = cursor.next().map_err(std::io::Error::other)? {
+                    if pos.record > 0 {
+                        out.write_all(b",")?
+                    }
+                    if pretty {
+                        out.write_all(b"\n  ")?
+                    }
+                    let text = crate::formats::reflow(raw, crate::Format::Json, pretty)
+                        .map_err(std::io::Error::other)?;
+                    if pretty {
+                        out.write_all(text.replace('\n', "\n  ").as_bytes())?
+                    } else {
+                        out.write_all(text.as_bytes())?
+                    }
+                }
+                if pretty && cursor.pos.record > 0 {
+                    out.write_all(b"\n")?
+                }
+                out.write_all(b"]")?;
+                out.flush()
+            });
+            let _ = send.send(job.map_err(|e| e.to_string()));
+        });
+        receive
     }
     pub fn search(&mut self, q: &str) -> Result<Tree, String> {
         self.start = 0;
@@ -259,6 +350,7 @@ impl Records {
                 self.source.clone(),
                 self.first,
                 q.to_lowercase(),
+                self.scope.clone(),
             ))
         };
         self.page(0, q)
@@ -308,7 +400,8 @@ mod tests {
             " ".repeat(1 << 20),
             "true\n".repeat(1024)
         );
-        assert!(Records::open(text, true).is_err());
+        let (_, r) = Records::open(text, true).unwrap();
+        assert_eq!(r.unwrap().bad(), 1);
     }
 
     #[test]
@@ -349,11 +442,11 @@ mod tests {
         );
         let (_, r) = Records::open(input.clone(), true).unwrap();
         assert_eq!(r.unwrap().page(PAGE, "").unwrap().nodes[0].key, "Line 259");
-        assert!(
-            Records::open(format!("{input}\n["), true)
-                .err()
-                .unwrap()
-                .contains("line 260")
-        );
+        let (_, r) = Records::open(format!("{input}\n[\ntrue"), true).unwrap();
+        let r = r.unwrap();
+        assert_eq!(r.bad(), 1);
+        let page = r.page(PAGE + 1, "").unwrap();
+        assert_eq!(page.nodes[0].key, "Line 260 (unreadable)");
+        assert_eq!(page.nodes[1].key, "Line 261");
     }
 }

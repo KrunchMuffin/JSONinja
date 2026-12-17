@@ -1,5 +1,10 @@
 use serde_json::Value;
 
+#[derive(Clone, Default)]
+pub struct Scope {
+    pub mode: usize,
+    pub keys: Vec<String>,
+}
 pub struct Node {
     pub key: String,
     pub value: String,
@@ -13,6 +18,8 @@ pub struct Node {
 pub struct Tree {
     pub nodes: Vec<Node>,
     pub visible: Vec<usize>,
+    pub hits: Vec<usize>,
+    stats: [usize; 6],
 }
 
 impl Tree {
@@ -42,6 +49,22 @@ impl Tree {
     // Preorder spans let a collapsed branch skip its entire subtree.
     pub(crate) fn push(&mut self, key: String, v: Value, parent: Option<usize>, depth: usize) {
         let id = self.nodes.len();
+        self.stats[0] += 1;
+        if v.is_array() || v.is_object() {
+            self.stats[5] = self.stats[5].max(depth + 1)
+        }
+        match &v {
+            Value::Array(a) => {
+                self.stats[3] += 1;
+                self.stats[0] += usize::from(!a.is_empty())
+            }
+            Value::Object(m) => {
+                self.stats[2] += 1;
+                self.stats[1] += m.len();
+                self.stats[0] += usize::from(!m.is_empty())
+            }
+            _ => self.stats[4] += 1,
+        }
         let value = match &v {
             Value::Object(m) => format!("{{ {} }}", m.len()),
             Value::Array(a) => format!("[ {} ]", a.len()),
@@ -71,7 +94,94 @@ impl Tree {
         self.nodes[id].end = self.nodes.len();
     }
 
+    pub fn summary(&self, window: bool) -> String {
+        let [lines, keys, objects, arrays, values, depth] = self.stats;
+        let scope = if window { "Window · " } else { "" };
+        let quantity = |n, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+        format!(
+            "{scope}{}   ·   {}   ·   {}   ·   {}   ·   {}   ·   depth {depth}",
+            quantity(lines, "line"),
+            quantity(keys, "key"),
+            quantity(objects, "object"),
+            quantity(arrays, "array"),
+            quantity(values, "value")
+        )
+    }
+    pub fn content(&self, id: usize) -> String {
+        let mut out = String::new();
+        self.emit(id, &mut out);
+        out
+    }
+    fn emit(&self, id: usize, out: &mut String) {
+        let n = &self.nodes[id];
+        if !n.value.starts_with(['[', '{']) {
+            out.push_str(&n.value);
+            return;
+        }
+        let obj = n.value.starts_with('{');
+        out.push(if obj { '{' } else { '[' });
+        let mut child = id + 1;
+        while child < n.end {
+            if child > id + 1 {
+                out.push(',')
+            }
+            if obj {
+                out.push_str(&self.nodes[child].key);
+                out.push(':')
+            }
+            self.emit(child, out);
+            child = self.nodes[child].end;
+        }
+        out.push(if obj { '}' } else { ']' });
+    }
+    pub fn path(&self, mut id: usize) -> String {
+        let mut parts = Vec::new();
+        while let Some(n) = self.nodes.get(id) {
+            if n.key.starts_with('"') {
+                let key = serde_json::from_str::<String>(&n.key).unwrap_or_default();
+                if key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
+                    && key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                {
+                    parts.push(format!(".{key}"))
+                } else {
+                    parts.push(format!("[{}]", n.key))
+                }
+            } else if n.key.starts_with('[') {
+                parts.push(n.key.clone())
+            } else if let Some(line) = n.key.strip_prefix("Line ") {
+                parts.push(format!(
+                    "[\"line {}\"]",
+                    line.split_whitespace().next().unwrap_or_default()
+                ))
+            }
+            let Some(parent) = n.parent else { break };
+            id = parent;
+        }
+        String::from("$") + &parts.into_iter().rev().collect::<String>()
+    }
+    fn in_scope(&self, mut i: usize, scope: &Scope) -> bool {
+        if scope.keys.is_empty() {
+            return true;
+        }
+        loop {
+            let n = &self.nodes[i];
+            if n.key.starts_with('"') {
+                let key = serde_json::from_str::<String>(&n.key)
+                    .unwrap_or_default()
+                    .to_lowercase();
+                return scope.keys.contains(&key);
+            }
+            let Some(parent) = n.parent else { return false };
+            i = parent;
+        }
+    }
     pub fn filter(&mut self, q: &str) {
+        self.scoped(q, &Scope::default())
+    }
+    pub fn scoped(&mut self, q: &str, scope: &Scope) {
+        self.hits.clear();
         self.visible.clear();
         let q = q.trim().to_lowercase();
         if q.is_empty() {
@@ -87,10 +197,14 @@ impl Tree {
         } else {
             let mut keep = vec![false; self.nodes.len()];
             for (i, n) in self.nodes.iter().enumerate().rev() {
-                if keep[i]
-                    || n.key.to_lowercase().contains(&q)
-                    || n.value.to_lowercase().contains(&q)
-                {
+                let hit = (scope.mode != 2 && n.key.to_lowercase().contains(&q))
+                    || (scope.mode != 1
+                        && n.value.to_lowercase().contains(&q)
+                        && self.in_scope(i, scope));
+                if hit {
+                    self.hits.push(i)
+                }
+                if keep[i] || hit {
                     self.visible.push(i);
                     if let Some(p) = n.parent {
                         keep[p] = true;
@@ -98,6 +212,7 @@ impl Tree {
                 }
             }
             self.visible.reverse();
+            self.hits.reverse();
         }
     }
 }

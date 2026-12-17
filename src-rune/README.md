@@ -1,13 +1,47 @@
 # JSONinja for Rune
 
-This experimental Windows viewer runs independently of the Tauri app. From PowerShell with Rustup and the MSVC build tools installed, run
+This experimental 3.0 alpha runs independently of the Tauri app. Its app ID, recent files, preferences and Windows registrations are separate. The shipping build remains on Tauri. From PowerShell with Rustup and the MSVC build tools installed, run
 
 ```powershell
 Set-Location F:\JSONinja\src-rune
 cargo run --locked
 ```
 
-Choose **Open file** for UTF-8 JSON, JSONL or NDJSON. Click a branch to toggle it. **Find** searches keys and values and shows matching nodes with their parents. **Clear** restores the folded tree. The gutter counts nodes in document order. Braces and brackets show child counts.
+## Using the workspace
+
+Open files from the sidebar, drop them on the window or pass paths on the command line. **Paste JSON** reuses a blank tab and otherwise opens a new one. Choose **Edit JSON** to work on the source. **View tree** parses the source without saving. A dot on a tab means it has unsaved edits. Save uses a temporary file in the destination directory and preserves line ending style, UTF-8 BOM and supported encodings.
+
+Select a row to copy its JSONPath or value. Click the chevron to fold a branch. **All**, **Keys** and **Values** change the search scope. In Values mode enter comma-separated keys to narrow matches. **Clear** restores the tree. The gutter numbers nodes in document order. Braces and brackets show child counts.
+
+| Action | Shortcut |
+| --- | --- |
+| Open, new tab, close tab | Ctrl/Cmd + O, T, W |
+| Save, save as | Ctrl/Cmd + S, Shift + Ctrl/Cmd + S |
+| Find in the tree or source | Ctrl/Cmd + F |
+| Next or previous match | F3 or Shift + F3 |
+| Expand or collapse | Ctrl/Cmd + E, Shift + Ctrl/Cmd + E |
+| Settings | Ctrl/Cmd + comma |
+| Full screen | F11 |
+| Close panel or clear search | Escape |
+
+## Tauri feature checklist
+
+| Area | Rune implementation and verification |
+| --- | --- |
+| Files and tabs | Multiple documents, drag and drop, paste, ten recent paths, per-tab state, save prompts and second-launch file handling. Tests cover tab changes and preserving unsaved text. |
+| Parser | JSON, JSONC, JSON5, JSON Lines and NDJSON. Invalid lines stay visible. Formatting verifies precision, repeated keys, escapes and JSON5 syntax. Duplicate keys display their last value in the tree. |
+| Editor | Source highlighting, live diagnostics, error location, undo/redo, format, minify, save and save as. Formatting JSONC/JSON5 asks before conversion. Non-finite numbers block conversion. Source colorization is bounded for responsiveness. |
+| Encodings | UTF-8, Latin-1 fallback, Windows-1252 reload and UTF-8 export. Tests check BOM, CRLF and rejection of unrepresentable characters. |
+| Search and navigation | Key/value scopes, key filtering, matching rows and parents, match navigation and copied paths. The hybrid viewer counts matches within the visible record window and navigates among matching records. |
+| Appearance | Midnight, Light, GitHub and Monokai, five system font choices, sizes, syntax colors, rainbow depth guides, string badges, wrapping, indices, whitespace, type labels, path and statistics. Settings persist automatically in the Rune profile. |
+| Desktop integration | File, Edit, View and Help menus, keyboard shortcuts, full screen, Windows registration and removal. Registration is opt-in from Settings. Windows makes the final default-app choice. |
+| Updates | Background and manual GitHub checks, dismissal, download and signature verification. Rune uses its own release file. A signed Rune release is required to test installation. |
+
+Windows native startup, menu presence and clean exit were smoke-tested. Native file pickers, clipboard and drag workflows, default-app changes, update installation and other operating systems still need hands-on checks. This folder does not replace the Tauri release pipeline.
+
+## Update channel
+
+The client checks the GitHub release asset `rune-latest.json` unless automatic checks are disabled in Settings. A release provides `version` and a `platforms` map keyed by Rust OS and architecture (for example `windows-x86_64`). Each entry supplies a GitHub release `url` for a file beginning with `JSONinja-Rune-` and a `signature` containing the base64-encoded detached Minisign signature. Verification uses the project's existing update public key. The installer is launched only after user action and a second verification. Publishing a Rune release is separate from building the alpha.
 
 ## Large files
 
@@ -19,7 +53,7 @@ Scrolling near an edge shifts half the decoded window and retains overlapping fo
 
 **Find** runs a separate scan and displays matches after it finishes. Navigation then uses matching record positions. **Clear** cancels search and returns to the first window. A later structural error can appear after the first rows are visible. Some errors appear only when decoding a record.
 
-Other documents, including top-level objects, still use a full tree. Very large individual records can require substantial memory. Duplicate keys resolve to the last value. There is no editing, saving, tab management, JSONC or JSON5 support.
+Other documents, including top-level objects, still use a full tree. Very large individual records can require substantial memory. Select a record in a mapped file and choose **Edit record**. Saving streams the original bytes around the replacement to a new file, then opens that copy. The mapped original stays unchanged. In the tree, **Format** and **Minify** export the entire mapped array in the background. JSON Lines keeps one record per physical line. Statistics apply to the decoded window. JSONC and JSON5 still use full-document parsing.
 
 Run the tests and render a real file without opening a window in a fresh PowerShell session.
 

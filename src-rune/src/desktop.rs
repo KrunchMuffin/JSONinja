@@ -1,0 +1,256 @@
+use super::*;
+use rune::{App, CloseResponse, Key, KeyEvent, MenuItem, QuitResponse, Tx};
+const ID: &str = "com.dabworx.jsoninja.rune";
+fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match ev.key {
+        Key::Command('t' | 'n') => s.new_tab(),
+        Key::Command('o') => s.open(),
+        Key::Command('s') => {
+            s.save(ev.mods.shift, false);
+        }
+        Key::Command('q') => tx.request_quit(),
+        Key::Command('w') => s.close(s.id),
+        Key::Command('e') => s.fold_all(ev.mods.shift),
+        Key::Command(',') => s.toggle("Settings"),
+        Key::Command('f') => {
+            s.panel = "";
+            let id = if s.editing { "source-find" } else { "query" };
+            tx.focus(id, true);
+            tx.select_all_text(id)
+        }
+        Key::Function(11) => tx.toggle_full_screen(),
+        Key::Function(3) => s.move_hit(ev.mods.shift, tx),
+        Key::Escape => {
+            if !s.panel.is_empty() {
+                s.panel = ""
+            } else if !s.query.is_empty() {
+                s.field.replace_text("");
+                s.search()
+            } else if s.edit_range.is_some() {
+                s.cancel_record()
+            } else if s.editing {
+                s.preview()
+            } else {
+                tx.set_full_screen(false)
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+fn init() -> State {
+    let mut s = State::new();
+    if !rune::is_headless() {
+        s.persistent = true;
+        s.prefs = storage::Preferences::read();
+        if s.prefs.auto_update {
+            s.updates.check(false)
+        }
+        for p in std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+        {
+            s.load(&p)
+        }
+    }
+    if let Some(p) = std::env::var_os("JSONINJA_FILE") {
+        s.load(Path::new(&p))
+    }
+    s
+}
+pub fn launch() {
+    rune::set_app_id(ID);
+    let _ = rune::set_app_icon(include_bytes!("../../src-tauri/icons/128x128@2x.png").to_vec());
+    if !rune::is_headless() && !rune::single_instance(ID) {
+        return;
+    }
+    let mut spec = AppSpec::new("JSONinja", (1180., 790.), init, view);
+    spec.min_size = Some((900., 540.));
+    spec.scenes = &[
+        ("editor", |s| s.edit()),
+        ("record", |s| {
+            s.select(6);
+        }),
+        ("github", |s| s.prefs.theme = 2),
+        ("monokai", |s| s.prefs.theme = 3),
+        ("invalid", |s| {
+            s.fill(
+                "{\n  \"region\": \"Ontario\",\n  \"id\": ,\n  \"active\": true\n}".into(),
+                Codec::default(),
+            )
+        }),
+        ("settings", |s| s.toggle("Settings")),
+        ("search", |s| {
+            s.field.replace_text("name");
+            s.search()
+        }),
+        ("light", |s| s.prefs.theme = 1),
+        ("tabs", |s| {
+            s.id = 99;
+            s.new_tab();
+            s.fill("{\"name\":\"JSONinja\"}".into(), Codec::default());
+            s.dirty = true;
+            s.activate(99)
+        }),
+    ];
+    spec.poll = Some(State::poll);
+    spec.on_key = Some(keys);
+    let app = App::new(spec)
+        .on_open_files(|s, paths, _| {
+            for path in paths {
+                s.load(path)
+            }
+        })
+        .on_open_args(|s, args, _| {
+            let cwd = args.cwd.unwrap_or_default();
+            for path in args.args {
+                let path = cwd.join(path);
+                if path.is_file() {
+                    s.load(&path)
+                }
+            }
+        })
+        .on_close_request(|s, _| {
+            if s.allow_exit() {
+                CloseResponse::Close
+            } else {
+                CloseResponse::Defer
+            }
+        })
+        .on_quit_request(|s, _| {
+            if s.allow_exit() {
+                QuitResponse::Quit
+            } else {
+                QuitResponse::Defer
+            }
+        });
+    let mut app = app;
+    macro_rules! entry {
+        ($menu:literal,$label:literal,$key:literal,$shortcut:literal) => {
+            app = app.menu_item(
+                MenuItem::new($label, |s: &mut State, tx: &mut Tx| {
+                    keys(
+                        s,
+                        &KeyEvent {
+                            key: Key::Command($key),
+                            mods: Default::default(),
+                        },
+                        tx,
+                    );
+                })
+                .menu($menu)
+                .key_equivalent($shortcut.parse().unwrap()),
+            );
+        };
+    }
+
+    entry!("File", "New tab", 't', "mod+t");
+    entry!("File", "Open…", 'o', "mod+o");
+    entry!("File", "Save", 's', "mod+s");
+    entry!("File", "Close tab", 'w', "mod+w");
+    entry!("File", "Settings", ',', "mod+,");
+    entry!("File", "Quit", 'q', "mod+q");
+    entry!("Edit", "Find", 'f', "mod+f");
+    entry!("View", "Expand all", 'e', "mod+e");
+    macro_rules! editor_item {
+        ($name:literal,$k:literal) => {
+            app = app.menu_item(
+                MenuItem::new($name, |_: &mut State, tx: &mut Tx| {
+                    tx.send_key(KeyEvent {
+                        key: Key::Command($k),
+                        mods: rune::Mods {
+                            cmd: true,
+                            ..Default::default()
+                        },
+                    })
+                })
+                .menu("Edit"),
+            );
+        };
+    }
+    editor_item!("Undo", 'z');
+    editor_item!("Redo", 'y');
+    editor_item!("Cut", 'x');
+    editor_item!("Copy", 'c');
+    editor_item!("Paste", 'v');
+    editor_item!("Select all", 'a');
+    app.menu_item(
+        MenuItem::new("Save as…", |s: &mut State, _| {
+            s.save(true, false);
+        })
+        .menu("File"),
+    )
+    .menu_item(MenuItem::new("Paste JSON", |s: &mut State, _| s.paste()).menu("Edit"))
+    .menu_item(MenuItem::new("Collapse all", |s: &mut State, _| s.fold_all(true)).menu("View"))
+    .menu_item(MenuItem::new("Full screen", |_: &mut State, t| t.toggle_full_screen()).menu("View"))
+    .menu_item(
+        MenuItem::new("Check for updates", |s: &mut State, _| {
+            s.panel = "Settings";
+            s.updates.check(true)
+        })
+        .menu("Help"),
+    )
+    .menu_item(
+        MenuItem::new("About JSONinja", |s: &mut State, _| s.panel = "Settings").menu("Help"),
+    )
+    .run()
+}
+#[cfg(windows)]
+pub fn register(add: bool) -> std::io::Result<()> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    let exe = std::env::current_exe()?;
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let cap = r"Software\JSONinjaRune\Capabilities";
+    let (apps, _) = root.create_subkey(r"Software\RegisteredApplications")?;
+    let name = "JSONinja Rune";
+    let set = |k: &str, v: &str, text: &str| root.create_subkey(k)?.0.set_value(v, &text);
+    for ext in ["json", "jsonc", "json5", "jsonl", "ndjson"] {
+        let prog = format!("JSONinjaRune.{ext}");
+        let kind = format!(r"Software\Classes\{prog}");
+        let menu = format!(
+            r"Software\Classes\SystemFileAssociations\.{ext}\shell\Open with JSONinja Rune"
+        );
+        if add {
+            set(&kind, "", "JSON document")?;
+            set(&format!(r"{kind}\shell\open\command"), "", &command)?;
+            set(&format!(r"{menu}\command"), "", &command)?;
+            set(&menu, "Icon", &format!("\"{}\",0", exe.display()))?;
+            set(
+                &format!(r"{cap}\FileAssociations"),
+                &format!(".{ext}"),
+                &prog,
+            )?;
+        } else {
+            for (key, suffix) in [(&kind, r"\shell\open\command"), (&menu, r"\command")] {
+                if let Ok(k) = root.open_subkey(format!("{key}{suffix}"))
+                    && k.get_value::<String, _>("")
+                        .unwrap_or_default()
+                        .eq_ignore_ascii_case(&command)
+                {
+                    root.delete_subkey_all(key)?;
+                }
+            }
+        }
+    }
+    if add {
+        set(cap, "ApplicationName", name)?;
+        set(
+            cap,
+            "ApplicationDescription",
+            "JSONinja document viewer and editor",
+        )?;
+        set(cap, "Executable", &exe.to_string_lossy())?;
+        apps.set_value(name, &cap)?;
+        open::that("ms-settings:defaultapps")?;
+    } else if let Ok(k) = root.open_subkey(cap)
+        && k.get_value::<String, _>("Executable")
+            .unwrap_or_default()
+            .eq_ignore_ascii_case(&exe.to_string_lossy())
+    {
+        let _ = apps.delete_value(name);
+        root.delete_subkey_all(cap)?;
+    }
+    Ok(())
+}
