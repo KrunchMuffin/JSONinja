@@ -1,145 +1,315 @@
-//! Index source spans without building a DOM for every record.
+use crate::source::{Cursor, Position, Source};
 use crate::tree::Tree;
-use serde::de::{Deserializer, SeqAccess, Visitor};
-use serde_json::value::RawValue;
-use std::fmt;
-use std::ops::Range;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    time::Instant,
+};
 pub const PAGE: usize = 256;
+const STEP: usize = 1000;
 
-pub struct Records {
-    source: String,
-    spans: Vec<Range<usize>>,
-    lines: Vec<usize>,
-    hits: Option<Vec<usize>>,
-    pub start: usize,
+#[derive(Default)]
+struct Index {
+    points: Vec<(usize, Position)>,
+    count: usize,
+    error: Option<String>,
+    pending: Option<Receiver<Batch>>,
+    elapsed: f64,
 }
-
-struct ArrayIndex(usize);
-impl<'de> Visitor<'de> for ArrayIndex {
-    type Value = Vec<Range<usize>>;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a JSON array")
+#[derive(Default)]
+struct Batch {
+    points: Vec<(usize, Position)>,
+    count: usize,
+    finished: Option<Result<(), String>>,
+    elapsed: f64,
+}
+fn label(lines: bool, p: Position) -> String {
+    if lines {
+        format!("Line {}", p.line)
+    } else {
+        format!("[{}]", p.record)
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut spans = Vec::new();
-        while let Some(raw) = seq.next_element::<&'de RawValue>()? {
-            // RawValue borrows directly from the immutable input passed to from_str.
-            let start = raw.get().as_ptr() as usize - self.0;
-            spans.push(start..start + raw.get().len());
+}
+fn append(t: &mut Tree, lines: bool, p: Position, raw: &str) -> Result<(), String> {
+    let key = label(lines, p);
+    let v = serde_json::from_str(raw).map_err(|e| format!("{key}: {e}"))?;
+    t.push(key, v, None, 0);
+    Ok(())
+}
+fn matches(lines: bool, p: Position, raw: &str, q: &str) -> Result<bool, String> {
+    if q.is_empty() {
+        return Ok(true);
+    }
+    // A literal word cannot match synthetic array indices or container counts.
+    if q.bytes().any(|c| c.is_ascii_alphabetic())
+        && !raw.contains('\\')
+        && !(lines && ("line ".contains(q) || q.starts_with("line ")))
+        && !raw.to_lowercase().contains(q)
+    {
+        return Ok(false);
+    }
+    let mut t = Tree::default();
+    append(&mut t, lines, p, raw)?;
+    t.filter(q);
+    Ok(!t.visible.is_empty())
+}
+impl Index {
+    fn scan(source: Arc<Source>, start: Position, q: String) -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let start_time = Instant::now();
+            let mut cursor = Cursor::new(source.clone(), start);
+            let mut batch = Batch::default();
+            let mut prev = 0;
+            let mut count = 0;
+            let mut next = 0;
+            let result = (|| -> Result<(), String> {
+                loop {
+                    let pos = cursor.pos;
+                    let Some((p, raw)) = cursor.next()? else {
+                        break;
+                    };
+                    if matches(source.lines, p, raw, &q)? {
+                        if (count == 0 && !q.is_empty())
+                            || (count > 0 && (count % STEP == 0 || pos.offset - prev >= 1 << 20))
+                        {
+                            batch.points.push((count, pos));
+                            prev = pos.offset;
+                        }
+                        count += 1;
+                    }
+                    // Dropping a document or starting another search cancels this worker.
+                    if p.record >= next {
+                        next = p.record + 16384;
+                        batch.count = count;
+                        if tx.send(std::mem::take(&mut batch)).is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            batch.finished = Some(result);
+            batch.elapsed = start_time.elapsed().as_secs_f64();
+            batch.count = count;
+            let _ = tx.send(batch);
+        });
+        Self {
+            pending: Some(rx),
+            ..Self::default()
         }
-        Ok(spans)
     }
+    fn poll(&mut self) -> bool {
+        let Some(rx) = &self.pending else {
+            return false;
+        };
+        let mut changed = false;
+        loop {
+            match rx.try_recv() {
+                Ok(b) => {
+                    changed = true;
+                    self.count = self.count.max(b.count);
+                    self.points.extend(b.points);
+                    if let Some(result) = b.finished {
+                        self.elapsed = b.elapsed;
+                        self.error = result.err();
+                        self.pending = None;
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.error = Some("Index worker stopped".into());
+                    self.pending = None;
+                    return true;
+                }
+            }
+        }
+        changed
+    }
+}
+pub struct Records {
+    #[cfg(test)]
+    _dir: Option<tempfile::TempDir>,
+    source: Arc<Source>,
+    first: Position,
+    index: Index,
+    hits: Option<Index>,
+    pub start: usize,
+    pub limit: usize,
 }
 impl Records {
-    pub fn open(source: String, lines: bool) -> Result<(Tree, Option<Self>), String> {
-        let input = source.trim_start_matches('\u{feff}');
-        if source.len() < 1024 * 1024 || (!lines && !input.trim_start().starts_with('[')) {
-            return Tree::parse(input, lines).map(|t| (t, None));
+    #[cfg(test)]
+    pub fn open(input: String, lines: bool) -> Result<(Tree, Option<Self>), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.json");
+        std::fs::write(&path, input).unwrap();
+        let (t, mut r) = Self::load(&path, lines)?;
+        if let Some(r) = &mut r {
+            r._dir = Some(dir);
+            r.wait()?;
         }
-        let base = source.as_ptr() as usize;
-        let mut line_numbers = Vec::new();
-        let spans = if lines {
-            let mut spans = Vec::new();
-            for (i, line) in input.lines().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                serde_json::from_str::<&RawValue>(line)
-                    .map_err(|e| format!("Record on line {}: {e}", i + 1))?;
-                let start = line.as_ptr() as usize - base;
-                spans.push(start..start + line.len());
-                line_numbers.push(i + 1);
+        Ok((t, r))
+    }
+    pub fn load(path: &Path, lines: bool) -> Result<(Tree, Option<Self>), String> {
+        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() < 1 << 20 {
+            return Self::small(path, lines);
+        }
+        let file = Source::open(path, lines).map_err(|e| e.to_string())?;
+        let initial = file.start()?;
+        if let Some(first) = initial {
+            let mut c = Cursor::new(file.clone(), first);
+            let limit = std::env::var("JSONINJA_WINDOW_RECORDS")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(PAGE)
+                .clamp(32, 1024);
+            let mut tree = Tree::default();
+            for _ in 0..limit {
+                let Some((p, raw)) = c.next()? else {
+                    return Self::small(path, lines);
+                };
+                append(&mut tree, lines, p, raw)?;
             }
-            spans
-        } else {
-            let mut de = serde_json::Deserializer::from_str(input);
-            let spans = de
-                .deserialize_seq(ArrayIndex(base))
-                .map_err(|e| e.to_string())?;
-            de.end().map_err(|e| e.to_string())?;
-            spans
-        };
-        if spans.len() <= PAGE {
-            return Tree::parse(input, lines).map(|t| (t, None));
+            tree.filter("");
+            let mut index = Index::scan(file.clone(), first, String::new());
+            index.count = limit;
+            // The first window is navigable even before the worker gets CPU time.
+            index.points.push((0, first));
+            return Ok((
+                tree,
+                Some(Self {
+                    #[cfg(test)]
+                    _dir: None,
+                    source: file,
+                    first,
+                    index,
+                    hits: None,
+                    start: 0,
+                    limit,
+                }),
+            ));
         }
-        let records = Self {
-            source,
-            spans,
-            lines: line_numbers,
-            hits: None,
-            start: 0,
-        };
-        Ok((records.page(0, "")?, Some(records)))
+        Self::small(path, lines)
+    }
+    fn small(path: &Path, lines: bool) -> Result<(Tree, Option<Self>), String> {
+        let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Ok((Tree::parse(&s, lines)?, None))
+    }
+    fn active(&self) -> &Index {
+        self.hits.as_ref().unwrap_or(&self.index)
     }
     pub fn count(&self) -> usize {
-        self.hits.as_ref().map_or(self.spans.len(), Vec::len)
+        self.active().count
     }
-    fn label(&self, id: usize) -> String {
-        if self.lines.is_empty() {
-            format!("[{id}]")
+    pub fn busy(&self) -> bool {
+        self.active().pending.is_some()
+    }
+    pub fn error(&self) -> Option<&str> {
+        self.active().error.as_deref()
+    }
+    pub fn poll(&mut self) -> bool {
+        let changed = self.index.poll();
+        if let Some(h) = &mut self.hits {
+            h.poll()
         } else {
-            format!("Line {}", self.lines[id])
+            changed
         }
-    }
-    fn append(&self, id: usize, t: &mut Tree) -> Result<(), String> {
-        let key = self.label(id);
-        let v = serde_json::from_str(&self.source[self.spans[id].clone()])
-            .map_err(|e| format!("{key}: {e}"))?;
-        t.push(key, v, None, 0);
-        Ok(())
     }
     pub fn page(&self, start: usize, q: &str) -> Result<Tree, String> {
         let mut t = Tree::default();
-        for i in start..(start + PAGE).min(self.count()) {
-            self.append(self.hits.as_ref().map_or(i, |h| h[i]), &mut t)?;
+        let index = self.active();
+        let needle = q.to_lowercase();
+        let end = (start + self.limit).min(index.count);
+        if start >= end {
+            return Ok(t);
+        }
+        let mut point = index.points.partition_point(|(i, _)| *i <= start) - 1;
+        let (mut ordinal, pos) = index.points[point];
+        let mut c = Cursor::new(self.source.clone(), pos);
+        while ordinal < end {
+            if let Some(&(next, pos)) = index.points.get(point + 1)
+                && next == ordinal
+            {
+                point += 1;
+                c = Cursor::new(self.source.clone(), pos);
+            }
+            let Some((p, raw)) = c.next()? else {
+                return Err("File ended before the indexed position".into());
+            };
+            if matches(self.source.lines, p, raw, &needle)? {
+                if ordinal >= start {
+                    append(&mut t, self.source.lines, p, raw)?
+                }
+                ordinal += 1;
+            }
         }
         t.filter(q);
         Ok(t)
     }
     pub fn search(&mut self, q: &str) -> Result<Tree, String> {
-        let hits = if q.is_empty() {
+        self.start = 0;
+        self.hits = if q.is_empty() {
             None
         } else {
-            let mut ids = Vec::new();
-            let needle = q.to_lowercase();
-            let mut candidate = Tree::default();
-            for (id, span) in self.spans.iter().enumerate() {
-                let raw = &self.source[span.clone()];
-                // Escapes and container counts can match only after decoding.
-                if !raw.contains('\\')
-                    && !needle.contains(['[', '{', ']', '}'])
-                    && !needle.chars().all(|c| c.is_ascii_digit() || c == ' ')
-                    && !raw.to_lowercase().contains(&needle)
-                    && !self.label(id).to_lowercase().contains(&needle)
-                {
-                    continue;
-                }
-                candidate.nodes.clear();
-                self.append(id, &mut candidate)?;
-                candidate.filter(q);
-                if !candidate.visible.is_empty() {
-                    ids.push(id)
-                }
-            }
-            Some(ids)
+            Some(Index::scan(
+                self.source.clone(),
+                self.first,
+                q.to_lowercase(),
+            ))
         };
-        let old = std::mem::replace(&mut self.hits, hits);
-        match self.page(0, q) {
-            Ok(t) => {
-                self.start = 0;
-                Ok(t)
-            }
-            Err(e) => {
-                self.hits = old;
-                Err(e)
-            }
+        self.page(0, q)
+    }
+    #[cfg(test)]
+    pub fn info(&self) -> (f64, usize) {
+        (self.active().elapsed, self.active().points.len())
+    }
+    #[cfg(test)]
+    pub fn wait(&mut self) -> Result<(), String> {
+        while self.busy() {
+            self.poll();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        self.error().map_or(Ok(()), |e| Err(e.to_owned()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeks_past_mapping_edges_and_sparse_checkpoints() {
+        let padding = "x".repeat(4090);
+        let mut input = format!("[{}", format!("\"{padding}東京\",").repeat(2010));
+        input.push_str(r#"{"tail":42}]"#);
+        let (_, r) = Records::open(input, false).unwrap();
+        let mut r = r.unwrap();
+        assert_eq!(r.count(), 2011);
+        assert!(r.info().1 < 20);
+        assert_eq!(r.page(2008, "").unwrap().nodes[3].value, "42");
+        r.search("東京").unwrap();
+        r.wait().unwrap();
+        assert_eq!(r.count(), 2010);
+        assert_eq!(r.page(2009, "東京").unwrap().nodes[0].key, "[2009]");
+    }
+
+    #[test]
+    fn rejects_bad_separators_after_the_first_window() {
+        let prefix = format!("[{}{}", " ".repeat(1 << 20), "true,".repeat(1024));
+        for tail in ["]", "3 4]", "[}]", "false"] {
+            assert!(Records::open(format!("{prefix}{tail}"), false).is_err());
+        }
+        let text = format!(
+            "{}\n{}true false",
+            " ".repeat(1 << 20),
+            "true\n".repeat(1024)
+        );
+        assert!(Records::open(text, true).is_err());
+    }
 
     #[test]
     fn indexed_array_preserves_offsets_and_searches_unloaded_records() {
@@ -154,11 +324,15 @@ mod tests {
             r.page(PAGE, "").unwrap().nodes[2].value,
             "900719925474099312345"
         );
-        let found = r.search("end").unwrap();
+        r.search("end").unwrap();
+        r.wait().unwrap();
+        let found = r.page(0, "end").unwrap();
         assert_eq!(r.count(), 1);
         assert_eq!(found.nodes[0].key, "[256]");
         assert_eq!(found.visible, [0, 1]);
-        assert!(r.search("absent").unwrap().nodes.is_empty());
+        r.search("absent").unwrap();
+        r.wait().unwrap();
+        assert_eq!(r.count(), 0);
         r.search("").unwrap();
         assert_eq!(r.count(), PAGE + 1);
         assert!(Records::open(format!("{input} false"), false).is_err());

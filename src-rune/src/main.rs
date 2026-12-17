@@ -1,7 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod records;
+mod source;
 mod tree;
-use records::{PAGE, Records};
+use records::Records;
 #[cfg(test)]
 mod benchmark;
 use rune::{
@@ -22,6 +23,7 @@ const DEMO: &str = r#"{
   "lastError":null
 }"#;
 
+type ScrollSample = std::rc::Rc<std::cell::Cell<Option<(usize, f32, f32)>>>;
 struct State {
     name: String,
     tree: Tree,
@@ -31,6 +33,9 @@ struct State {
     generation: usize,
     records: Option<Records>,
     jump: TextEdit,
+    scroll: ScrollSample,
+    previous: Option<(usize, f32)>,
+    pending_last: bool,
 }
 impl State {
     fn new() -> Self {
@@ -43,6 +48,9 @@ impl State {
             generation: 0,
             records: None,
             jump: TextEdit::default(),
+            scroll: Default::default(),
+            previous: None,
+            pending_last: false,
         }
     }
     fn load(&mut self, path: &Path) {
@@ -56,11 +64,9 @@ impl State {
             .unwrap_or_default()
             .to_string_lossy()
             .to_ascii_lowercase();
-        match std::fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(|src| Records::open(src, matches!(ext.as_str(), "jsonl" | "ndjson")))
-        {
+        match Records::load(path, matches!(ext.as_str(), "jsonl" | "ndjson")) {
             Ok((tree, records)) => {
+                self.pending_last = false;
                 self.records = records;
                 self.tree = tree;
                 self.name = name;
@@ -73,7 +79,104 @@ impl State {
             Err(e) => self.error = Some(format!("{name} — {e}")),
         }
     }
+    fn refresh(&mut self) -> bool {
+        let Some(r) = self.records.as_mut() else {
+            return false;
+        };
+        if !r.poll() {
+            return false;
+        }
+        if let Some(error) = r.error() {
+            self.pending_last = false;
+            self.error = Some(error.to_owned());
+        } else if self.pending_last && !r.busy() {
+            self.navigate(|r| r.count().saturating_sub(1));
+        } else if !self.query.is_empty() && !r.busy() {
+            match r.page(0, &self.query) {
+                Ok(t) => {
+                    self.tree = t;
+                    self.generation += 1
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        true
+    }
+    fn poll(&mut self, _: f64, tx: &mut rune::Tx) -> bool {
+        let changed = self.refresh();
+        let Some(r) = self.records.as_ref() else {
+            return changed;
+        };
+        if r.busy() {
+            tx.wake_after(std::time::Duration::from_millis(75));
+        }
+        let Some((generation, y, max)) = self.scroll.take() else {
+            return changed;
+        };
+        let old_y = self
+            .previous
+            .replace((generation, y))
+            .filter(|(g, _)| *g == generation)
+            .map_or(0., |(_, v)| v);
+        if generation != self.generation
+            || max < 100.
+            || !self.query.is_empty()
+            || self.error.is_some()
+        {
+            return changed;
+        }
+        let step = r.limit / 2;
+        let start = r.start;
+        let forward = y > old_y && y > max - 80. && start + r.limit < r.count();
+        let backward = y < old_y && y < 80. && start > 0;
+        if !forward && !backward {
+            return changed;
+        }
+        let next = if forward {
+            start + step
+        } else {
+            start.saturating_sub(step)
+        };
+        let mut tree = match r.page(next, "") {
+            Ok(tree) => tree,
+            Err(e) => {
+                self.error = Some(e);
+                return true;
+            }
+        };
+        // Carry folds across the overlap, then rebase the bounded scroll surface.
+        let roots = |t: &Tree| {
+            t.nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| n.parent.is_none().then_some(i))
+                .collect::<Vec<_>>()
+        };
+        let a = roots(&self.tree);
+        let b = roots(&tree);
+        let delta = next.abs_diff(start);
+        let (old, new) = if forward { (delta, 0) } else { (0, delta) };
+        if a.len() <= old || b.len() <= new {
+            return changed;
+        }
+        for (from, to) in self.tree.nodes[a[old]..]
+            .iter()
+            .zip(&mut tree.nodes[b[new]..])
+        {
+            to.folded = from.folded;
+        }
+        tree.filter("");
+        let removed = self.tree.visible.partition_point(|i| *i < a[old]);
+        let inserted = tree.visible.partition_point(|i| *i < b[new]);
+        let target = (y + (inserted as f32 - removed as f32) * 29.).max(0.);
+        self.records.as_mut().unwrap().start = next;
+        self.previous = Some((generation, target));
+        self.tree = tree;
+        tx.scroll_to_instant(format!("scroll-{}", self.generation), 0., target);
+        true
+    }
     fn search(&mut self) {
+        self.pending_last = false;
         let query = self.field.text.trim().to_owned();
         if let Some(r) = &mut self.records {
             match r.search(&query) {
@@ -92,6 +195,7 @@ impl State {
         self.generation += 1;
     }
     fn navigate(&mut self, target: impl FnOnce(&Records) -> usize) {
+        self.pending_last = false;
         let Some(r) = &mut self.records else { return };
         let pos = target(r).min(r.count().saturating_sub(1));
         match r.page(pos, &self.query) {
@@ -283,6 +387,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     let mut root = col().w_full().h_full().fill(t.bg).child(top).child(tools);
     if let Some(r) = &s.records
         && r.count() > 0
+        && (s.query.is_empty() || !r.busy())
     {
         let label = if s.query.is_empty() {
             "Records"
@@ -300,7 +405,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     text(format!(
                         "{label} {}–{} of {}",
                         r.start + 1,
-                        (r.start + PAGE).min(r.count()),
+                        (r.start + r.limit).min(r.count()),
                         r.count()
                     ))
                     .grow(1.)
@@ -308,18 +413,24 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 )
                 .child(button("first", "First", |s| s.navigate(|_| 0)))
                 .child(button("prev", "Previous", |s| {
-                    s.navigate(|r| r.start.saturating_sub(PAGE))
+                    s.navigate(|r| r.start.saturating_sub(r.limit))
                 }))
                 .child(button("next", "Next", |s| {
                     s.navigate(|r| {
-                        if r.start + PAGE < r.count() {
-                            r.start + PAGE
+                        if r.start + r.limit < r.count() {
+                            r.start + r.limit
                         } else {
                             r.start
                         }
                     })
                 }))
-                .child(button("last", "Last", |s| s.navigate(|r| r.count() - 1)))
+                .child(button("last", "Last", |s| {
+                    if s.records.as_ref().is_some_and(|r| r.busy()) {
+                        s.pending_last = true
+                    } else {
+                        s.navigate(|r| r.count() - 1)
+                    }
+                }))
                 .child(
                     text_input(&s.jump, tok::type_::BODY)
                         .key("record")
@@ -355,6 +466,8 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             |s: &State, i| format!("node-{}", s.tree.visible[i]).into(),
             tree_row,
         );
+    let scroll = s.scroll.clone();
+    let generation = s.generation;
     let body = col()
         .key(format!("scroll-{}", s.generation))
         .w_full()
@@ -363,12 +476,27 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .on_scroll_offset(move |p| scroll.set(Some((generation, p.offset[1], p.max[1]))))
         .child(if s.tree.visible.is_empty() {
-            text("No matches").padding(18.).color(t.text_secondary)
+            text(if s.records.as_ref().is_some_and(Records::busy) {
+                "Searching…"
+            } else {
+                "No matches"
+            })
+            .padding(18.)
+            .color(t.text_secondary)
         } else {
             list
         });
-    let status = if s.query.is_empty() {
+    let status = if s.pending_last {
+        "Indexing… will jump to the last record".into()
+    } else if s.records.as_ref().is_some_and(Records::busy) {
+        if s.query.is_empty() {
+            "Indexing…".into()
+        } else {
+            "Searching…".into()
+        }
+    } else if s.query.is_empty() {
         "Tree".into()
     } else {
         format!("Matches and parents for “{}”", s.query)
@@ -391,7 +519,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     )
 }
 fn main() {
-    rune::run(AppSpec::new(
+    let mut spec = AppSpec::new(
         "JSONinja · Rune",
         (960., 660.),
         || {
@@ -402,7 +530,39 @@ fn main() {
             s
         },
         view,
-    ));
+    );
+    spec.poll = Some(State::poll);
+    rune::run(spec);
+}
+
+#[test]
+fn scroll_across_windows() {
+    let mut s = State::new();
+    let source = format!("[{}{}true]", " ".repeat(1024 * 1024), "null,".repeat(1200));
+    (s.tree, s.records) = Records::open(source, false).unwrap();
+    let mut rt = rune::Runtime::new(
+        s,
+        view,
+        (960., 660.),
+        rune::Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(State::poll);
+    rt.frame(0.);
+    for direction in [-1., 1.] {
+        for _ in 0..110 {
+            rt.wheel(450., 360., 120. * direction);
+            rt.frame(1. / 60.);
+        }
+        let start = rt.state.records.as_ref().unwrap().start;
+        if direction < 0. {
+            assert!(start >= 256, "no forward shift: {start}")
+        } else {
+            assert_eq!(start, 0)
+        }
+    }
 }
 
 #[test]
@@ -424,6 +584,11 @@ fn navigate_across_pages() {
         let (x, y) = rt.find(key).unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        rt.frame(0.02);
+        while rt.state.records.as_ref().is_some_and(Records::busy) {
+            rt.state.refresh();
+            std::thread::yield_now();
+        }
         rt.frame(0.02);
         rt.state.tree.nodes[0].key.clone()
     };

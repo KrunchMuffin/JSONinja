@@ -21,6 +21,7 @@ fn profile_array() {
             scale: 1.5,
         },
     );
+    rt.poll = Some(State::poll);
     rt.frame(0.);
     let rows = start.elapsed();
     rt.wheel(450., 360., -600.);
@@ -46,6 +47,22 @@ fn profile_array() {
     }
     times.sort_by(f64::total_cmp);
     println!("scroll {} {} {}", times[49], times[94], offset(&rt));
+    let r = rt.state.records.as_mut().unwrap();
+    r.wait().unwrap();
+    let (secs, points) = r.info();
+    println!("index {secs} {points}");
+    rt.frame(1. / 60.);
+    let mut crossing = Vec::new();
+    for _ in 0..360 {
+        let t = Instant::now();
+        rt.wheel(450., 360., -120.);
+        rt.frame(1. / 60.);
+        crossing.push(t.elapsed().as_secs_f64() * 1000.);
+    }
+    crossing.sort_by(f64::total_cmp);
+    let shifted = rt.state.records.as_ref().unwrap().start;
+    assert!(shifted > 0);
+    println!("cross {} {} {}", crossing[341], crossing[359], shifted);
     let (x, y) = rt.find("last").unwrap();
     let t = Instant::now();
     rt.pointer_down(x, y);
@@ -61,4 +78,15 @@ fn profile_array() {
         format!("\"Telemetry record {last:07} processed successfully\"")
     );
     println!("tail {} {}", last, elapsed.as_secs_f64() * 1000.);
+    if std::env::var_os("JSONINJA_SEARCH_BENCH").is_some() {
+        let query = format!("Telemetry record {last:07}");
+        let start = Instant::now();
+        let r = rt.state.records.as_mut().unwrap();
+        r.search(&query).unwrap();
+        r.wait().unwrap();
+        assert_eq!(r.count(), 1);
+        let found = r.page(0, &query).unwrap();
+        assert_eq!(found.nodes[0].key, format!("[{last}]"));
+        println!("find {}", start.elapsed().as_secs_f64());
+    }
 }
