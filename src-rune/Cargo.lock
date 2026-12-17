@@ -632,6 +632,7 @@ version = "0.1.0"
 dependencies = [
  "rfd",
  "rune",
+ "serde",
  "serde_json",
 ]
 

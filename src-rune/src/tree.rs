@@ -40,7 +40,7 @@ impl Tree {
     }
 
     // Preorder spans let a collapsed branch skip its entire subtree.
-    fn push(&mut self, key: String, v: Value, parent: Option<usize>, depth: usize) {
+    pub(crate) fn push(&mut self, key: String, v: Value, parent: Option<usize>, depth: usize) {
         let id = self.nodes.len();
         let value = match &v {
             Value::Object(m) => format!("{{ {} }}", m.len()),

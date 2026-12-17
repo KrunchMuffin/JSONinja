@@ -1,5 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod records;
 mod tree;
+use records::{PAGE, Records};
+#[cfg(test)]
+mod benchmark;
 use rune::{
     AppSpec, Cx, El, ScrollSpec, TextEdit, TextStyle, col, oklch, row, text, text_input, tok,
 };
@@ -25,6 +29,8 @@ struct State {
     query: String,
     error: Option<String>,
     generation: usize,
+    records: Option<Records>,
+    jump: TextEdit,
 }
 impl State {
     fn new() -> Self {
@@ -35,6 +41,8 @@ impl State {
             query: String::new(),
             error: None,
             generation: 0,
+            records: None,
+            jump: TextEdit::default(),
         }
     }
     fn load(&mut self, path: &Path) {
@@ -50,29 +58,71 @@ impl State {
             .to_ascii_lowercase();
         match std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
-            .and_then(|src| Tree::parse(&src, matches!(ext.as_str(), "jsonl" | "ndjson")))
+            .and_then(|src| Records::open(src, matches!(ext.as_str(), "jsonl" | "ndjson")))
         {
-            Ok(tree) => {
+            Ok((tree, records)) => {
+                self.records = records;
                 self.tree = tree;
                 self.name = name;
                 self.error = None;
                 self.field.replace_text("");
-                self.search();
+                self.query.clear();
+                self.jump.replace_text("");
+                self.generation += 1;
             }
             Err(e) => self.error = Some(format!("{name} — {e}")),
         }
     }
     fn search(&mut self) {
-        self.query = self.field.text.trim().to_owned();
-        self.tree.filter(&self.query);
+        let query = self.field.text.trim().to_owned();
+        if let Some(r) = &mut self.records {
+            match r.search(&query) {
+                Ok(tree) => self.tree = tree,
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        } else {
+            self.tree.filter(&query)
+        }
+        self.query = query;
+        self.error = None;
+        self.jump.replace_text("");
         self.generation += 1;
     }
+    fn navigate(&mut self, target: impl FnOnce(&Records) -> usize) {
+        let Some(r) = &mut self.records else { return };
+        let pos = target(r).min(r.count().saturating_sub(1));
+        match r.page(pos, &self.query) {
+            Ok(tree) => {
+                self.tree = tree;
+                r.start = pos;
+                self.error = None;
+                self.jump.replace_text("");
+                self.generation += 1;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+    fn go(&mut self) {
+        let count = self.records.as_ref().map_or(0, Records::count);
+        match self.jump.text.trim().parse::<usize>() {
+            Ok(i) if (1..=count).contains(&i) => self.navigate(|_| i - 1),
+            _ => self.error = Some(format!("Enter a record number from 1 to {count}.")),
+        }
+    }
     fn fold_all(&mut self, fold: bool) {
+        if !self.query.is_empty() {
+            self.field.replace_text("");
+            self.search();
+        }
         for n in &mut self.tree.nodes {
-            n.folded = fold && n.depth > 0;
+            n.folded = fold && (self.records.is_some() || n.depth > 0);
         }
         self.field.replace_text("");
-        self.search();
+        self.tree.filter("");
+        self.generation += 1;
     }
 }
 fn button(key: &'static str, label: &'static str, action: fn(&mut State)) -> El {
@@ -231,6 +281,62 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         .child(button("fold", "Collapse", |s| s.fold_all(true)))
         .child(button("expand", "Expand", |s| s.fold_all(false)));
     let mut root = col().w_full().h_full().fill(t.bg).child(top).child(tools);
+    if let Some(r) = &s.records
+        && r.count() > 0
+    {
+        let label = if s.query.is_empty() {
+            "Records"
+        } else {
+            "Matching records"
+        };
+        root = root.child(
+            row()
+                .w_full()
+                .px(14.)
+                .pb(10.)
+                .gap(6.)
+                .center_y()
+                .child(
+                    text(format!(
+                        "{label} {}–{} of {}",
+                        r.start + 1,
+                        (r.start + PAGE).min(r.count()),
+                        r.count()
+                    ))
+                    .grow(1.)
+                    .color(mint),
+                )
+                .child(button("first", "First", |s| s.navigate(|_| 0)))
+                .child(button("prev", "Previous", |s| {
+                    s.navigate(|r| r.start.saturating_sub(PAGE))
+                }))
+                .child(button("next", "Next", |s| {
+                    s.navigate(|r| {
+                        if r.start + PAGE < r.count() {
+                            r.start + PAGE
+                        } else {
+                            r.start
+                        }
+                    })
+                }))
+                .child(button("last", "Last", |s| s.navigate(|r| r.count() - 1)))
+                .child(
+                    text_input(&s.jump, tok::type_::BODY)
+                        .key("record")
+                        .label("Record number")
+                        .placeholder("Record #", t.text_secondary)
+                        .w(110.)
+                        .h(34.)
+                        .px(8.)
+                        .fill(t.card)
+                        .color(t.text)
+                        .radius(7.)
+                        .on_edit(|s: &mut State| &mut s.jump)
+                        .on_submit(|s: &mut State, _| s.go()),
+                )
+                .child(button("go", "Go", State::go)),
+        );
+    }
     if let Some(e) = &s.error {
         root = root.child(
             text(e.clone())
@@ -297,6 +403,42 @@ fn main() {
         },
         view,
     ));
+}
+
+#[test]
+fn navigate_across_pages() {
+    let source = format!("[{}{}true]", " ".repeat(1024 * 1024), "null,".repeat(600));
+    let mut s = State::new();
+    (s.tree, s.records) = Records::open(source, false).unwrap();
+    let mut rt = rune::Runtime::new(
+        s,
+        view,
+        (960., 660.),
+        rune::Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    let click = |rt: &mut rune::Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+        rt.state.tree.nodes[0].key.clone()
+    };
+    assert_eq!(click(&mut rt, "next"), "[256]");
+    assert_eq!(click(&mut rt, "prev"), "[0]");
+    rt.state.jump.replace_text("513");
+    assert_eq!(click(&mut rt, "go"), "[512]");
+    rt.state.jump.replace_text("602");
+    assert_eq!(click(&mut rt, "go"), "[512]");
+    assert!(rt.state.error.is_some());
+    assert_eq!(click(&mut rt, "last"), "[600]");
+    assert_eq!(click(&mut rt, "first"), "[0]");
+    rt.state.field.replace_text("true");
+    assert_eq!(click(&mut rt, "find"), "[600]");
+    assert_eq!(click(&mut rt, "clear"), "[0]");
 }
 
 #[test]
