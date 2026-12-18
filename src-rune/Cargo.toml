@@ -1,10 +1,11 @@
 [package]
 name = "jsoninja-rune"
 edition = "2024"
-version = "3.0.0-alpha.1"
+version = "3.0.0-beta.1"
 publish = false
 
 [dependencies]
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7063c31923ea4f214aadfe4207f315e19a0dd0e0", default-features = false }
 rfd = "0.15"
 rune = { git = "https://github.com/anomalyco/rune", rev = "7063c31923ea4f214aadfe4207f315e19a0dd0e0" }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "raw_value"] }

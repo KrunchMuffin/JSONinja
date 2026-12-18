@@ -192,3 +192,65 @@ fn full_export_preserves_every_record_and_numeric_token() {
         );
     }
 }
+
+fn workspace_runtime() -> Runtime<State> {
+    let mut rt = Runtime::new(
+        State::new(),
+        view,
+        (960., 660.),
+        Env {
+            scale: 1.,
+            system_dark: true,
+        },
+    );
+    rt.frame(0.);
+    rt
+}
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn themed_menu_routes_actions_and_escape() {
+    let mut rt = workspace_runtime();
+    let click = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+        rt.settle_all();
+        rt.frame(0.02);
+    };
+    click(&mut rt, "app-bar-menu-File-trigger");
+    assert!(rt.state.menubar.is_open());
+    click(&mut rt, "app-bar-item-Settings");
+    assert_eq!(rt.state.panel, "Settings");
+    assert!(!rt.state.menubar.is_open());
+    click(&mut rt, "app-bar-menu-Edit-trigger");
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    rt.frame(0.04);
+    assert!(!rt.state.menubar.is_open());
+    assert_eq!(rt.state.panel, "Settings");
+}
+#[test]
+fn dropped_text_and_files_preserve_unsaved_tabs() {
+    let mut rt = workspace_runtime();
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("first.json");
+    let b = dir.path().join("other file.jsonl");
+    fs::write(&a, "[true]").unwrap();
+    fs::write(&b, "1\n2\n").unwrap();
+    rt.drop_text("[42]", Some((510., 340.)));
+    rt.frame(0.02);
+    assert!(rt.state.dirty);
+    let id = rt.state.id;
+    rt.drop_files(vec![a.clone(), b.clone()], Some((510., 340.)));
+    rt.frame(0.04);
+    assert_eq!(rt.state.path, Some(b.canonicalize().unwrap()));
+    rt.drop_files(vec![a.clone()], Some((510., 340.)));
+    rt.frame(0.06);
+    assert_eq!(rt.state.path, Some(a.canonicalize().unwrap()));
+    rt.state.activate(id);
+    assert_eq!(rt.state.editor.text, "[42]");
+    assert!(rt.state.dirty);
+}

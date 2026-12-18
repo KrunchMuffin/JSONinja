@@ -1,0 +1,37 @@
+name: Rune beta checks
+
+on:
+  pull_request:
+    paths: ['src-rune/**', '.github/workflows/rune.yml', 'src-tauri/icons/**', 'src-tauri/tauri.conf.json']
+  push:
+    branches: [codex/rune-prototype, main]
+    paths: ['src-rune/**', '.github/workflows/rune.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rune-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src-rune
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
+      - run: rustup toolchain install
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked

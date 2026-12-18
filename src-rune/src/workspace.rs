@@ -11,6 +11,8 @@ pub(super) struct State {
     pub active: Document,
     focused_editor: Option<usize>,
     pub tabs: Vec<Document>,
+    #[cfg(not(target_os = "macos"))]
+    pub menubar: rune_kit::MenubarState,
     pub prefs: Preferences,
     pub panel: &'static str,
     pub color: TextEdit,
@@ -446,6 +448,8 @@ impl State {
             active: Document::new(),
             focused_editor: None,
             tabs: vec![],
+            #[cfg(not(target_os = "macos"))]
+            menubar: rune_kit::MenubarState::new(),
             prefs: Default::default(),
             panel: "",
             token: 0,

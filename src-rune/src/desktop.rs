@@ -85,6 +85,10 @@ pub fn launch() {
             s.field.replace_text("name");
             s.search()
         }),
+        #[cfg(not(target_os = "macos"))]
+        ("menu", |s| {
+            s.menubar.set_open_menu(Some("app-bar-menu-File"))
+        }),
         ("light", |s| s.prefs.theme = 1),
         ("tabs", |s| {
             s.id = 99;
@@ -125,10 +129,15 @@ pub fn launch() {
                 QuitResponse::Defer
             }
         });
-    let mut app = app;
+    #[cfg(target_os = "macos")]
+    let app = menu_items().into_iter().fold(app, |a, i| a.menu_item(i));
+    app.run()
+}
+pub fn menu_items() -> Vec<MenuItem<State>> {
+    let mut items = Vec::new();
     macro_rules! entry {
         ($menu:literal,$label:literal,$key:literal,$shortcut:literal) => {
-            app = app.menu_item(
+            items.push(
                 MenuItem::new($label, |s: &mut State, tx: &mut Tx| {
                     keys(
                         s,
@@ -148,6 +157,13 @@ pub fn launch() {
     entry!("File", "New tab", 't', "mod+t");
     entry!("File", "Open…", 'o', "mod+o");
     entry!("File", "Save", 's', "mod+s");
+    items.push(
+        MenuItem::new("Save as…", |s: &mut State, _| {
+            s.save(true, false);
+        })
+        .menu("File")
+        .key_equivalent("mod+shift+s".parse().unwrap()),
+    );
     entry!("File", "Close tab", 'w', "mod+w");
     entry!("File", "Settings", ',', "mod+,");
     entry!("File", "Quit", 'q', "mod+q");
@@ -155,7 +171,7 @@ pub fn launch() {
     entry!("View", "Expand all", 'e', "mod+e");
     macro_rules! editor_item {
         ($name:literal,$k:literal) => {
-            app = app.menu_item(
+            items.push(
                 MenuItem::new($name, |_: &mut State, tx: &mut Tx| {
                     tx.send_key(KeyEvent {
                         key: Key::Command($k),
@@ -175,26 +191,25 @@ pub fn launch() {
     editor_item!("Copy", 'c');
     editor_item!("Paste", 'v');
     editor_item!("Select all", 'a');
-    app.menu_item(
-        MenuItem::new("Save as…", |s: &mut State, _| {
-            s.save(true, false);
-        })
-        .menu("File"),
-    )
-    .menu_item(MenuItem::new("Paste JSON", |s: &mut State, _| s.paste()).menu("Edit"))
-    .menu_item(MenuItem::new("Collapse all", |s: &mut State, _| s.fold_all(true)).menu("View"))
-    .menu_item(MenuItem::new("Full screen", |_: &mut State, t| t.toggle_full_screen()).menu("View"))
-    .menu_item(
+    items.push(MenuItem::new("Paste JSON", |s: &mut State, _| s.paste()).menu("Edit"));
+    items.push(
+        MenuItem::new("Collapse all", |s: &mut State, _| s.fold_all(true))
+            .menu("View")
+            .key_equivalent("mod+shift+e".parse().unwrap()),
+    );
+    items
+        .push(MenuItem::new("Full screen", |_: &mut State, t| t.toggle_full_screen()).menu("View"));
+    items.push(
         MenuItem::new("Check for updates", |s: &mut State, _| {
             s.panel = "Settings";
             s.updates.check(true)
         })
         .menu("Help"),
-    )
-    .menu_item(
+    );
+    items.push(
         MenuItem::new("About JSONinja", |s: &mut State, _| s.panel = "Settings").menu("Help"),
-    )
-    .run()
+    );
+    items
 }
 #[cfg(windows)]
 pub fn register(add: bool) -> std::io::Result<()> {

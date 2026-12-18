@@ -1216,9 +1216,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         })
         .child(line(p))
         .child(status(s, p));
-    row()
+    let workspace = row()
         .w_full()
-        .h_full()
+        .grow(1.)
+        .shrink()
         .fill(p.bg)
         .child(rail(s, p))
         .child(el().w(1.).h_full().fill(p.line))
@@ -1228,5 +1229,46 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 s.load(path)
             }
         })
-        .on_drop_text(|s: &mut State, t, _| s.paste_text(t.to_owned()))
+        .on_drop_text(|s: &mut State, t, _| s.paste_text(t.to_owned()));
+    #[cfg(target_os = "macos")]
+    return workspace.h_full();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut kit = rune_kit::Kit::neutral(matches!(s.prefs.theme, 0 | 3));
+        let colors = &mut kit.c;
+        colors.bg_base = p.bg;
+        colors.layer_01 = p.bar;
+        colors.layer_02 = p.well;
+        colors.std_border = p.line;
+        colors.text_base = p.ink;
+        colors.text_muted = p.dim;
+        colors.text_accent = p.accent;
+        colors.hover = p.active;
+        colors.pressed = p.active;
+        let mut layer = Vec::new();
+        let menu = rune_kit::Menubar::from_menu_items(
+            "app-bar",
+            &desktop::menu_items(),
+            &s.menubar,
+            |s: &mut State| &mut s.menubar,
+        )
+        .alt_activation(true)
+        .build(&kit, &mut layer);
+        let bar = row()
+            .fill(p.bar)
+            .w_full()
+            .px(6.)
+            .py(2.)
+            .center_y()
+            .child(menu);
+        rune_kit::root(
+            col()
+                .w_full()
+                .h_full()
+                .child(bar)
+                .child(line(p))
+                .child(workspace),
+            layer,
+        )
+    }
 }
