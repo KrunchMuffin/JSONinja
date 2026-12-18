@@ -8,6 +8,8 @@ use std::{
 };
 
 pub(super) struct State {
+    // On X11 clipboard ownership lasts only as long as the handle.
+    clipboard: Option<arboard::Clipboard>,
     pub active: Document,
     focused_editor: Option<usize>,
     pub tabs: Vec<Document>,
@@ -19,6 +21,7 @@ pub(super) struct State {
     pub token: usize,
     pub persistent: bool,
     pub updates: updates::Updates,
+    pub installing: bool,
     pub exporting: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     next_id: usize,
 }
@@ -445,6 +448,7 @@ impl Document {
 impl State {
     pub fn new() -> Self {
         Self {
+            clipboard: None,
             active: Document::new(),
             focused_editor: None,
             tabs: vec![],
@@ -456,6 +460,7 @@ impl State {
             color: TextEdit::default(),
             persistent: false,
             updates: Default::default(),
+            installing: false,
             exporting: None,
             next_id: 1,
         }
@@ -512,8 +517,14 @@ impl State {
         self.fill(text, Codec::default());
         self.dirty = true;
     }
+    fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
+        if self.clipboard.is_none() {
+            self.clipboard = Some(arboard::Clipboard::new()?);
+        }
+        Ok(self.clipboard.as_mut().unwrap())
+    }
     pub fn paste(&mut self) {
-        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+        match self.clipboard().and_then(|c| c.get_text()) {
             Ok(text) => self.paste_text(text),
             Err(_) => {
                 self.new_tab();
@@ -575,7 +586,7 @@ impl State {
         }
     }
     pub fn copy(&mut self, value: String) {
-        match arboard::Clipboard::new().and_then(|mut c| c.set_text(value)) {
+        match self.clipboard().and_then(|c| c.set_text(value)) {
             Ok(()) => self.notice = "Copied".into(),
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -680,6 +691,9 @@ impl State {
         self.error = None;
     }
     pub fn allow_exit(&mut self) -> bool {
+        if self.installing {
+            return true;
+        }
         if self.exporting.is_some() {
             self.error =
                 Some("An export is in progress. Wait for it to finish before quitting.".into());
@@ -728,6 +742,10 @@ impl State {
         }
     }
     pub fn poll(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+        if self.installing {
+            tx.request_quit();
+            return true;
+        }
         let mut changed = self.active.poll_doc(now, tx);
         if self.editing && self.panel.is_empty() {
             if self.focused_editor != Some(self.id) {

@@ -1154,7 +1154,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 p,
                 "install",
                 if s.updates.ready.is_some() {
-                    "Install"
+                    "Install and quit"
                 } else {
                     "Download"
                 },
@@ -1162,7 +1162,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     if s.updates.ready.is_some() {
                         if s.allow_exit() {
                             match s.updates.install() {
-                                Ok(()) => s.notice = "Installer opened".into(),
+                                Ok(()) => s.installing = true,
                                 Err(e) => s.error = Some(e),
                             }
                         }

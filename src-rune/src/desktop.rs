@@ -149,6 +149,8 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
                     );
                 })
                 .menu($menu)
+                .menu_access_key($menu.chars().next().unwrap().to_ascii_lowercase())
+                .access_key($key)
                 .key_equivalent($shortcut.parse().unwrap()),
             );
         };
@@ -204,10 +206,13 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
             s.panel = "Settings";
             s.updates.check(true)
         })
-        .menu("Help"),
+        .menu("Help")
+        .menu_access_key('h'),
     );
     items.push(
-        MenuItem::new("About JSONinja", |s: &mut State, _| s.panel = "Settings").menu("Help"),
+        MenuItem::new("About JSONinja", |s: &mut State, _| s.panel = "Settings")
+            .menu("Help")
+            .menu_access_key('h'),
     );
     items
 }
@@ -215,7 +220,14 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
 pub fn register(add: bool) -> std::io::Result<()> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let root = RegKey::predef(HKEY_CURRENT_USER);
-    let exe = std::env::current_exe()?;
+    register_in(&root, &std::env::current_exe()?, add)?;
+    if add {
+        open::that("ms-settings:defaultapps")?;
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn register_in(root: &winreg::RegKey, exe: &Path, add: bool) -> std::io::Result<()> {
     let command = format!("\"{}\" \"%1\"", exe.display());
     let cap = r"Software\JSONinjaRune\Capabilities";
     let (apps, _) = root.create_subkey(r"Software\RegisteredApplications")?;
@@ -258,14 +270,78 @@ pub fn register(add: bool) -> std::io::Result<()> {
         )?;
         set(cap, "Executable", &exe.to_string_lossy())?;
         apps.set_value(name, &cap)?;
-        open::that("ms-settings:defaultapps")?;
     } else if let Ok(k) = root.open_subkey(cap)
         && k.get_value::<String, _>("Executable")
             .unwrap_or_default()
             .eq_ignore_ascii_case(&exe.to_string_lossy())
     {
-        let _ = apps.delete_value(name);
+        if apps
+            .get_value::<String, _>(name)
+            .is_ok_and(|v| v.eq_ignore_ascii_case(cap))
+        {
+            apps.delete_value(name)?;
+        }
         root.delete_subkey_all(cap)?;
     }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn isolated_registration() -> std::io::Result<()> {
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, REG_CREATED_NEW_KEY},
+    };
+    struct Scratch(RegKey, String);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = self.0.delete_subkey_all(&self.1);
+        }
+    }
+    let parent = RegKey::predef(HKEY_CURRENT_USER);
+    let name = format!(r"Software\JSONinjaRuneTest-{}", std::process::id());
+    let (root, disposition) = parent.create_subkey(&name)?;
+    assert_eq!(disposition, REG_CREATED_NEW_KEY);
+    let _cleanup = Scratch(parent, name);
+    let exe = Path::new(r"C:\Test Folder\jsoninja-rune.exe");
+    register_in(&root, exe, true)?;
+    let get = |k: &str, v: &str| root.open_subkey(k)?.get_value::<String, _>(v);
+    let apps = r"Software\RegisteredApplications";
+    for ext in ["json", "jsonc", "json5", "jsonl", "ndjson"] {
+        let prog = format!("JSONinjaRune.{ext}");
+        assert_eq!(
+            get(
+                r"Software\JSONinjaRune\Capabilities\FileAssociations",
+                &format!(".{ext}")
+            )?,
+            prog
+        );
+        for k in [
+            format!(r"Software\Classes\{prog}\shell\open\command"),
+            format!(
+                r"Software\Classes\SystemFileAssociations\.{ext}\shell\Open with JSONinja Rune\command"
+            ),
+        ] {
+            assert_eq!(get(&k, "")?, r#""C:\Test Folder\jsoninja-rune.exe" "%1""#);
+        }
+    }
+    register_in(&root, Path::new("another.exe"), false)?;
+    assert_eq!(
+        get(apps, "JSONinja Rune")?,
+        r"Software\JSONinjaRune\Capabilities"
+    );
+    register_in(&root, exe, false)?;
+    assert!(get(apps, "JSONinja Rune").is_err());
+    assert!(
+        root.open_subkey(r"Software\Classes\JSONinjaRune.json")
+            .is_err()
+    );
+    assert!(
+        root.open_subkey(
+            r"Software\Classes\SystemFileAssociations\.jsonl\shell\Open with JSONinja Rune"
+        )
+        .is_err()
+    );
     Ok(())
 }

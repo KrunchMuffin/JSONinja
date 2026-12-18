@@ -34,4 +34,8 @@ jobs:
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
       - run: rustup toolchain install
       - run: cargo test --release --locked
+      - if: runner.os == 'Windows'
+        run: cargo test --release --locked windows_clipboard_round_trip -- --ignored
       - run: cargo build --release --locked
+      - if: runner.os == 'Windows'
+        run: ./package-windows.ps1

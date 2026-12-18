@@ -223,7 +223,15 @@ fn themed_menu_routes_actions_and_escape() {
     click(&mut rt, "app-bar-item-Settings");
     assert_eq!(rt.state.panel, "Settings");
     assert!(!rt.state.menubar.is_open());
-    click(&mut rt, "app-bar-menu-Edit-trigger");
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Text("e".into()),
+        mods: rune::Mods {
+            alt: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.03);
+    assert_eq!(rt.state.menubar.open_menu(), Some("app-bar-menu-Edit"));
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
         mods: Default::default(),
@@ -253,4 +261,17 @@ fn dropped_text_and_files_preserve_unsaved_tabs() {
     rt.state.activate(id);
     assert_eq!(rt.state.editor.text, "[42]");
     assert!(rt.state.dirty);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "uses the OS clipboard on an isolated CI runner"]
+fn windows_clipboard_round_trip() {
+    assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    let mut s = State::new();
+    s.copy(r#"{"test":"✓"}"#.into());
+    assert_eq!(s.notice, "Copied");
+    s.paste();
+    assert_eq!(s.editor.text, r#"{"test":"✓"}"#);
+    assert!(s.dirty);
 }

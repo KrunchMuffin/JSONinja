@@ -1,6 +1,8 @@
 # JSONinja for Rune
 
-This experimental 3.0 alpha runs independently of the Tauri app. Its app ID, recent files, preferences and Windows registrations are separate. The shipping build remains on Tauri. From PowerShell with Rustup and the MSVC build tools installed, run
+The 3.0.0-beta.1 candidate runs independently of the Tauri app. Its app ID, recent files, preferences and Windows registrations are separate. The shipping build remains on Tauri. Extract the Windows portable ZIP, then run `jsoninja-rune.exe`. It saves preferences under your user profile. Remove any optional file registrations in Settings before moving or deleting the executable. Local builds are unsigned.
+
+To build from source in PowerShell with Rustup and the MSVC build tools installed, run
 
 ```powershell
 Set-Location F:\JSONinja\src-rune
@@ -8,6 +10,8 @@ cargo run --locked
 ```
 
 ## Using the workspace
+
+On Windows and Linux, the menu bar and dropdowns follow the theme chosen in **File → Settings**. Alt+F, Alt+E, Alt+V and Alt+H open the menus. macOS keeps its system menu bar.
 
 Open files from the sidebar, drop them on the window or pass paths on the command line. **Paste JSON** reuses a blank tab and otherwise opens a new one. Choose **Edit JSON** to work on the source. **View tree** parses the source without saving. A dot on a tab means it has unsaved edits. Save uses a temporary file in the destination directory and preserves line ending style, UTF-8 BOM and supported encodings.
 
@@ -37,11 +41,13 @@ Select a row to copy its JSONPath or value. Click the chevron to fold a branch. 
 | Desktop integration | File, Edit, View and Help menus, keyboard shortcuts, full screen, Windows registration and removal. Registration is opt-in from Settings. Windows makes the final default-app choice. |
 | Updates | Background and manual GitHub checks, dismissal, download and signature verification. Rune uses its own release file. A signed Rune release is required to test installation. |
 
-Windows native startup, menu presence and clean exit were smoke-tested. Native file pickers, clipboard and drag workflows, default-app changes, update installation and other operating systems still need hands-on checks. This folder does not replace the Tauri release pipeline.
+The Windows smoke check exercised startup, File → Open and Save As cancellation, a second launch and exit on an isolated desktop. Tests use simulated file and text drops and a disposable registry subtree. Windows CI also exercises clipboard copy and paste. Check actual Explorer drops, Windows default-app selection, signed update installation and native macOS and Linux interactions before a general release.
 
-## Update channel
+## Packaging and updates
 
-The client checks the GitHub release asset `rune-latest.json` unless automatic checks are disabled in Settings. A release provides `version` and a `platforms` map keyed by Rust OS and architecture (for example `windows-x86_64`). Each entry supplies a GitHub release `url` for a file beginning with `JSONinja-Rune-` and a `signature` containing the base64-encoded detached Minisign signature. Verification uses the project's existing update public key. The installer is launched only after user action and a second verification. Publishing a Rune release is separate from building the alpha.
+Run `./package-windows.ps1` in `src-rune` with PowerShell 7 on Windows x64 to build the locked binary, create a portable ZIP with this guide and the license, verify the archived executable and write a SHA-256 sidecar in `target/release`. The Rune workflow runs tests and builds on Windows, macOS and Ubuntu. It has read-only repository access and publishes nothing.
+
+Automatic checks can be disabled in Settings. The client reads `rune-latest.json` from the dedicated GitHub release tag `rune-beta`. The feed needs a newer semantic `version` and a `platforms` map keyed by Rust OS and architecture. Each entry has a `url` under that same release and a `signature` containing the base64-encoded detached Minisign signature. Installer filenames must match `JSONinja-Rune-{version}-{os}-{arch}` followed by `-setup.exe`, `.dmg` or `.AppImage` for Windows, macOS or Linux respectively. The portable ZIP cannot serve as an installer. Verification uses the existing update public key, both after download and before launch. **Install and quit** checks unsaved tabs first. The beta feed and signed installers are separate release steps.
 
 ## Large files
 

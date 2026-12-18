@@ -1,4 +1,4 @@
-//! Only Rune channel artifacts may be offered to this experimental build.
+//! Only Rune channel artifacts may be offered to this beta.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use std::{
 };
 pub const RELEASES: &str = "https://github.com/KrunchMuffin/JSONinja/releases";
 const FEED: &str =
-    "https://github.com/KrunchMuffin/JSONinja/releases/latest/download/rune-latest.json";
+    "https://github.com/KrunchMuffin/JSONinja/releases/download/rune-beta/rune-latest.json";
 #[derive(Deserialize, Clone)]
 pub struct Asset {
     pub url: String,
@@ -51,28 +51,31 @@ fn get(url: &str, max: u64) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 fn check() -> Job {
-    let mut feed: Feed = serde_json::from_slice(&get(FEED, 1 << 20)?).map_err(|e| e.to_string())?;
+    let feed: Feed = serde_json::from_slice(&get(FEED, 1 << 20)?).map_err(|e| e.to_string())?;
+    select(feed, std::env::consts::OS, std::env::consts::ARCH)
+}
+fn select(mut feed: Feed, os: &str, arch: &str) -> Job {
     let version =
         semver::Version::parse(feed.version.trim_start_matches('v')).map_err(|e| e.to_string())?;
     if version <= semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
         return Ok(ResultKind::Current);
     }
-    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let platform = format!("{os}-{arch}");
     let asset = feed
         .platforms
         .remove(&platform)
         .ok_or("No Rune update for this platform")?;
-    if !asset
-        .url
-        .starts_with("https://github.com/KrunchMuffin/JSONinja/releases/download/")
-        || !asset
-            .url
-            .rsplit('/')
-            .next()
-            .unwrap_or("")
-            .starts_with("JSONinja-Rune-")
+    let suffix = match os {
+        "windows" => "-setup.exe",
+        "linux" => ".AppImage",
+        "macos" => ".dmg",
+        _ => return Err("Unsupported platform".into()),
+    };
+    let filename = format!("JSONinja-Rune-{version}-{platform}{suffix}");
+    if asset.url != format!("{RELEASES}/download/rune-beta/{filename}")
+        || asset.signature.trim().is_empty()
     {
-        return Err("Unexpected update location".into());
+        return Err("Expected a signed Rune beta installer for this platform".into());
     }
     Ok(ResultKind::Found(version.to_string(), asset))
 }
@@ -195,4 +198,39 @@ impl Updates {
 #[test]
 fn no_unsigned_updates() {
     assert!(verify(b"fixture", "dW5zaWduZWQ=").is_err())
+}
+
+#[test]
+fn beta_only_offers_the_expected_installer() {
+    let make = |version: &str, file: &str, sig: &str| Feed {
+        version: version.into(),
+        platforms: [(
+            "windows-x86_64".into(),
+            Asset {
+                url: format!("{RELEASES}/download/rune-beta/{file}"),
+                signature: sig.into(),
+            },
+        )]
+        .into(),
+    };
+    let newer = "3.0.0-beta.99";
+    let file = "JSONinja-Rune-3.0.0-beta.99-windows-x86_64-setup.exe";
+    let win = |feed| select(feed, "windows", "x86_64");
+    assert!(matches!(
+        win(make(newer, file, "sig")),
+        Ok(ResultKind::Found(..))
+    ));
+    assert!(matches!(
+        win(make("2.5.6", file, "sig")),
+        Ok(ResultKind::Current)
+    ));
+    assert!(win(make(newer, file, "")).is_err());
+    assert!(win(make(newer, "../other.exe", "sig")).is_err());
+    assert!(select(make(newer, file, "sig"), "macos", "aarch64").is_err());
+    let mut updates = Updates::default();
+    let (tx, rx) = mpsc::channel();
+    updates.task = Some(rx);
+    tx.send(win(make(newer, file, "sig"))).unwrap();
+    assert!(updates.poll(newer));
+    assert!(updates.message.is_empty() && updates.asset.is_none());
 }
