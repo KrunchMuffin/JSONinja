@@ -415,6 +415,7 @@ fn search_bar(s: &State, p: Palette) -> El {
                 .shrink()
                 .on_edit(|s: &mut State| &mut s.active.field)
                 .on_input_change(|s: &mut State, _| s.find_soon())
+                .on_input_key(previous_on_shift_enter)
                 .on_submit(|s: &mut State, t| {
                     if s.query != s.field.text.trim() {
                         s.search()
@@ -777,6 +778,7 @@ fn editor(s: &State, p: Palette) -> El {
         input(p, &s.source_find, "source-find", "Find in source")
             .w(168.)
             .on_edit(|s: &mut State| &mut s.active.source_find)
+            .on_input_key(previous_on_shift_enter)
             .on_submit(|s: &mut State, t| s.find_source(false, t)),
     );
     for (key, reverse) in [("left", true), ("right", false)] {
@@ -847,6 +849,50 @@ fn editor(s: &State, p: Palette) -> El {
 fn options(s: &State, p: Palette) -> El {
     let mut page = col().w_full().gap(9.).padding(20.);
     match s.panel {
+        "About" => {
+            page = page
+                .child(
+                    row().gap(12.).center_y().child(logo()).child(
+                        text("JSONinja")
+                            .font(TextStyle::new(24., 680.))
+                            .color(p.ink),
+                    ),
+                )
+                .child(label(
+                    format!(
+                        "{}  ·  Rune  ·  {} {}",
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    ),
+                    14.,
+                    p.accent,
+                ))
+                .child(label(
+                    "View and edit JSON, JSON Lines, JSONC and JSON5.",
+                    15.,
+                    p.ink,
+                ))
+                .child(line(p))
+                .child(label("DAB Worx Inc.   ·   MIT License", 13., p.dim))
+                .child(label(
+                    "Icons by Icons-Land   ·   JSON5 parsing by json5",
+                    13.,
+                    p.dim,
+                ))
+                .child(
+                    row()
+                        .gap(8.)
+                        .child(btn(p, "releases", "Release notes", |s| {
+                            if let Err(e) = open::that(updates::RELEASES) {
+                                s.error = Some(e.to_string())
+                            }
+                        }))
+                        .child(btn(p, "about-update", "Check for updates", |s| {
+                            s.updates.check(true)
+                        })),
+                );
+        }
         "Recent" => {
             if s.prefs.recent.is_empty() {
                 page = page.child(label("Open a document to add it here.", 14., p.dim))
@@ -1028,8 +1074,16 @@ fn options(s: &State, p: Palette) -> El {
                 );
             #[cfg(windows)]
             {
-                page=page.child(row().gap(7.).child(btn(p,"associate","Register in Default apps…",|s|if workspace::confirm("Register the Rune build in Windows Default apps and the Open with menu?"){match desktop::register(true){Ok(())=>s.notice="Registered".into(),Err(e)=>s.error=Some(e.to_string())}}))
- .child(btn(p,"remove","Remove integration",|s|if workspace::confirm("Remove this Rune build’s Windows file registration?"){match desktop::register(false){Ok(())=>s.notice="Removed".into(),Err(e)=>s.error=Some(e.to_string())}})));
+                page = page.child(
+                    row()
+                        .gap(7.)
+                        .child(btn(p, "associate", "Register in Default apps…", |s| {
+                            desktop::integration(s, true)
+                        }))
+                        .child(btn(p, "remove", "Remove integration", |s| {
+                            desktop::integration(s, false)
+                        })),
+                );
             }
         }
     }
@@ -1049,7 +1103,7 @@ fn options(s: &State, p: Palette) -> El {
         .child(line(p))
         .child(
             col()
-                .key("options-scroll")
+                .key(format!("options-scroll-{}", s.panel))
                 .grow(1.)
                 .shrink()
                 .w_full()
@@ -1248,7 +1302,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         let mut layer = Vec::new();
         let menu = rune_kit::Menubar::from_menu_items(
             "app-bar",
-            &desktop::menu_items(),
+            &desktop::menu_items(Some(s)),
             &s.menubar,
             |s: &mut State| &mut s.menubar,
         )
@@ -1271,4 +1325,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             layer,
         )
     }
+}
+
+fn previous_on_shift_enter(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.shift && matches!(ev.key, rune::Key::Enter) {
+        s.move_hit(true, tx);
+        return true;
+    }
+    false
 }

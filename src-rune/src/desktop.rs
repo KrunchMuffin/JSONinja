@@ -130,10 +130,12 @@ pub fn launch() {
             }
         });
     #[cfg(target_os = "macos")]
-    let app = menu_items().into_iter().fold(app, |a, i| a.menu_item(i));
+    let app = menu_items(None)
+        .into_iter()
+        .fold(app, |a, i| a.menu_item(i));
     app.run()
 }
-pub fn menu_items() -> Vec<MenuItem<State>> {
+pub fn menu_items(state: Option<&State>) -> Vec<MenuItem<State>> {
     let mut items = Vec::new();
     macro_rules! entry {
         ($menu:literal,$label:literal,$key:literal,$shortcut:literal) => {
@@ -166,8 +168,51 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
         .menu("File")
         .key_equivalent("mod+shift+s".parse().unwrap()),
     );
+    if let Some(s) = state {
+        let recent = s
+            .prefs
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let path = path.clone();
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                MenuItem::with_action(name, move |s: &mut State, _| s.load(&path))
+                    .id(format!("recent-{i}"))
+            })
+            .chain(std::iter::once(MenuItem::new(
+                "Manage recent files…",
+                |s: &mut State, _| s.toggle("Recent"),
+            )));
+        items.push(MenuItem::submenu("Recent files", recent).menu("File"));
+    } else {
+        items.push(
+            MenuItem::new("Recent files…", |s: &mut State, _| s.toggle("Recent")).menu("File"),
+        );
+    }
+    items.push(MenuItem::separator().menu("File"));
     entry!("File", "Close tab", 'w', "mod+w");
     entry!("File", "Settings", ',', "mod+,");
+    #[cfg(windows)]
+    items.push(
+        MenuItem::submenu(
+            "System integration",
+            [
+                MenuItem::new("Register in Default apps…", |s: &mut State, _| {
+                    integration(s, true)
+                }),
+                MenuItem::new("Remove integration…", |s: &mut State, _| {
+                    integration(s, false)
+                }),
+            ],
+        )
+        .menu("File"),
+    );
+    items.push(MenuItem::separator().menu("File"));
     entry!("File", "Quit", 'q', "mod+q");
     entry!("Edit", "Find", 'f', "mod+f");
     entry!("View", "Expand all", 'e', "mod+e");
@@ -209,15 +254,42 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
         .menu("Help")
         .menu_access_key('h'),
     );
+    let automatic = MenuItem::new("Check automatically", |s: &mut State, _| {
+        s.prefs.auto_update = !s.prefs.auto_update;
+        s.persist()
+    })
+    .id("auto-update")
+    .menu("Help");
+    items.push(if let Some(s) = state {
+        automatic.checked(s.prefs.auto_update)
+    } else {
+        automatic
+    });
+    items.push(MenuItem::separator().menu("Help"));
     items.push(
-        MenuItem::new("About JSONinja", |s: &mut State, _| s.panel = "Settings")
+        MenuItem::new("About JSONinja", |s: &mut State, _| s.panel = "About")
+            .id("about")
             .menu("Help")
             .menu_access_key('h'),
     );
     items
 }
 #[cfg(windows)]
-pub fn register(add: bool) -> std::io::Result<()> {
+pub fn integration(s: &mut State, add: bool) {
+    let message = if add {
+        "Register this Rune build in Windows Default apps and the Open with menu?"
+    } else {
+        "Remove this Rune build’s Windows file registration?"
+    };
+    if workspace::confirm(message) {
+        match register(add) {
+            Ok(()) => s.notice = if add { "Registered" } else { "Removed" }.into(),
+            Err(e) => s.error = Some(e.to_string()),
+        }
+    }
+}
+#[cfg(windows)]
+fn register(add: bool) -> std::io::Result<()> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let root = RegKey::predef(HKEY_CURRENT_USER);
     register_in(&root, &std::env::current_exe()?, add)?;

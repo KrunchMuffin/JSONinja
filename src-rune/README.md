@@ -22,7 +22,7 @@ Select a row to copy its JSONPath or value. Click the chevron to fold a branch. 
 | Open, new tab, close tab | Ctrl/Cmd + O, T, W |
 | Save, save as | Ctrl/Cmd + S, Shift + Ctrl/Cmd + S |
 | Find in the tree or source | Ctrl/Cmd + F |
-| Next or previous match | F3 or Shift + F3 |
+| Next or previous match | F3 or Shift + F3, Enter or Shift + Enter in Find |
 | Expand or collapse | Ctrl/Cmd + E, Shift + Ctrl/Cmd + E |
 | Settings | Ctrl/Cmd + comma |
 | Full screen | F11 |

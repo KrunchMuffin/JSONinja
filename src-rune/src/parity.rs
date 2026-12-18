@@ -239,6 +239,12 @@ fn themed_menu_routes_actions_and_escape() {
     rt.frame(0.04);
     assert!(!rt.state.menubar.is_open());
     assert_eq!(rt.state.panel, "Settings");
+    click(&mut rt, "app-bar-menu-Help-trigger");
+    click(&mut rt, "app-bar-item-auto-update");
+    assert!(!rt.state.prefs.auto_update);
+    click(&mut rt, "app-bar-menu-Help-trigger");
+    click(&mut rt, "app-bar-item-about");
+    assert_eq!(rt.state.panel, "About");
 }
 #[test]
 fn dropped_text_and_files_preserve_unsaved_tabs() {
@@ -274,4 +280,31 @@ fn windows_clipboard_round_trip() {
     s.paste();
     assert_eq!(s.editor.text, r#"{"test":"✓"}"#);
     assert!(s.dirty);
+}
+
+#[test]
+fn shift_enter_navigates_backwards_in_search() {
+    let mut rt = workspace_runtime();
+    rt.state.fill(
+        r#"[{"name":1},{"name":2},{"name":3}]"#.into(),
+        Codec::default(),
+    );
+    rt.state.field.replace_text("name");
+    rt.state.search();
+    rt.frame(0.02);
+    assert_eq!(rt.state.tree.hits.len(), 3);
+    let (x, y) = rt.find("query").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for (shift, index) in [(false, 0), (true, 2), (false, 0)] {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                shift,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.02);
+        assert_eq!(rt.state.selected, Some(rt.state.tree.hits[index]));
+    }
 }
