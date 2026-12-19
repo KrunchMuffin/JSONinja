@@ -10,13 +10,10 @@ if [[ $(uname) == Darwin ]]; then
   app="$work/disk/JSONinja Rune.app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp ../src-tauri/icons/icon.icns "$app/Contents/Resources/"
-  rustup target add aarch64-apple-darwin x86_64-apple-darwin
-  for arch in aarch64 x86_64; do
-    cargo build --locked --release --target "$arch-apple-darwin"
-  done
   exe="$app/Contents/MacOS/jsoninja-rune"
-  lipo -create target/{aarch64,x86_64}-apple-darwin/release/jsoninja-rune -output "$exe"
-  lipo -verify_arch arm64 x86_64 "$exe"
+  lipo -create target/slice-{aarch64,x86_64}/jsoninja-rune -output "$exe"
+  chmod +x "$exe"
+  lipo "$exe" -verify_arch arm64 x86_64
   cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
