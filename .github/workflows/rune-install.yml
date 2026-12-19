@@ -1,0 +1,44 @@
+name: Rune Windows installer smoke test
+on:
+  push:
+    branches: [codex/rune-prototype]
+    paths: ['.github/workflows/rune-install.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    if: github.repository == 'KrunchMuffin/JSONinja'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the staged Rune build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download rune-beta -R "$env:GITHUB_REPOSITORY" -p '*-windows-x86_64-setup.exe' -p '*-windows-x86_64-portable.zip'
+      - name: Verify publisher, install, compare binaries and uninstall
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-RuneSignature($file) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notlike 'CN=DAB Worx Inc.,*') {
+              throw "Unexpected signature on $file"
+            }
+          }
+          $installer = (Get-Item '*-setup.exe').FullName
+          Assert-RuneSignature $installer
+          Expand-Archive -LiteralPath (Get-Item '*-portable.zip').FullName -DestinationPath portable
+          Assert-RuneSignature portable/jsoninja-rune.exe
+          $root = Join-Path $env:LOCALAPPDATA 'Programs/JSONinja Rune'
+          $key = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/JSONinjaRune'
+          if ((Test-Path $root) -or (Test-Path $key)) { throw 'Expected a clean runner' }
+          $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait -WindowStyle Hidden
+          if ($setup.ExitCode -ne 0 -or !(Test-Path $key)) { throw 'Install failed' }
+          Assert-RuneSignature "$root/jsoninja-rune.exe"
+          Assert-RuneSignature "$root/Uninstall.exe"
+          if ((Get-FileHash "$root/jsoninja-rune.exe").Hash -ne (Get-FileHash portable/jsoninja-rune.exe).Hash) { throw 'Installed binary differs' }
+          $remove = Start-Process -FilePath "$root/Uninstall.exe" -ArgumentList '/S' -PassThru -Wait -WindowStyle Hidden
+          if ($remove.ExitCode -ne 0 -or (Test-Path $key) -or (Test-Path "$root/jsoninja-rune.exe")) { throw 'Uninstall failed' }
