@@ -9,16 +9,34 @@ permissions:
   contents: read
 
 jobs:
-  install:
-    if: github.repository == 'KrunchMuffin/JSONinja'
-    runs-on: windows-latest
+  fetch:
+    if: github.repository == 'KrunchMuffin/JSONinja' && github.ref == 'refs/heads/codex/rune-prototype'
+    runs-on: ubuntu-latest
+    # GitHub hides drafts from readers. Never execute release content here.
+    permissions:
+      contents: write
     timeout-minutes: 10
     steps:
       - name: Fetch the staged Rune build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download rune-beta -R "$env:GITHUB_REPOSITORY" -p '*-windows-x86_64-setup.exe' -p '*-windows-x86_64-portable.zip'
+          gh release download rune-beta -R "$GITHUB_REPOSITORY" -p '*-windows-x86_64-setup.exe' -p '*-windows-x86_64-portable.zip'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: staged-windows
+          path: JSONinja-Rune-*-windows-x86_64-*
+          if-no-files-found: error
+          retention-days: 1
+  install:
+    needs: fetch
+    permissions: {}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: staged-windows
       - name: Verify publisher, install, compare binaries and uninstall
         run: |
           $ErrorActionPreference = 'Stop'
