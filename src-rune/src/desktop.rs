@@ -60,6 +60,13 @@ fn init() -> State {
     s
 }
 pub fn launch() {
+    #[cfg(windows)]
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("--unregister-rune")])
+    {
+        std::process::exit(i32::from(register(false).is_err()));
+    }
     rune::set_app_id(ID);
     let _ = rune::set_app_icon(include_bytes!("../../src-tauri/icons/128x128@2x.png").to_vec());
     if !rune::is_headless() && !rune::single_instance(ID) {

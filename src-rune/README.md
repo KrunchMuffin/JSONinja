@@ -1,6 +1,6 @@
 # JSONinja for Rune
 
-The 3.0.0-beta.1 candidate runs independently of the Tauri app. Its app ID, recent files, preferences and Windows registrations are separate. The shipping build remains on Tauri. Extract the Windows portable ZIP, then run `jsoninja-rune.exe`. It saves preferences under your user profile. Remove any optional file registrations in Settings before moving or deleting the executable. Local builds are unsigned.
+The 3.0.0-beta.1 candidate runs independently of the Tauri app. Its app ID, recent files, preferences and Windows registrations are separate. The shipping build remains on Tauri. Extract the Windows portable ZIP, then run `jsoninja-rune.exe`. It saves preferences under your user profile. Remove any optional file registrations in Settings before moving or deleting the executable. Local development builds are unsigned. Published Windows beta packages use the DAB Worx Inc. certificate.
 
 To build from source in PowerShell with Rustup and the MSVC build tools installed, run
 
@@ -45,9 +45,9 @@ The Windows smoke check exercised startup, File → Open and Save As cancellatio
 
 ## Packaging and updates
 
-Run `./package-windows.ps1` in `src-rune` with PowerShell 7 on Windows x64 to build the locked binary, create a portable ZIP with this guide and the license, verify the archived executable and write a SHA-256 sidecar in `target/release`. The Rune workflow runs tests and builds on Windows, macOS and Ubuntu. It has read-only repository access and publishes nothing.
+Run `./package-windows.ps1` in `src-rune` with PowerShell 7 on Windows x64 to build the locked binary, create a portable ZIP with this guide and the license, verify the archived executable and write a SHA-256 sidecar in `target/release`. The Rune checks workflow runs tests and builds on Windows, macOS and Ubuntu. It has read-only repository access and publishes nothing.
 
-Automatic checks can be disabled in Settings. The client reads `rune-latest.json` from the dedicated GitHub release tag `rune-beta`. The feed needs a newer semantic `version` and a `platforms` map keyed by Rust OS and architecture. Each entry has a `url` under that same release and a `signature` containing the base64-encoded detached Minisign signature. Installer filenames must match `JSONinja-Rune-{version}-{os}-{arch}` followed by `-setup.exe`, `.dmg` or `.AppImage` for Windows, macOS or Linux respectively. The portable ZIP cannot serve as an installer. Verification uses the existing update public key, both after download and before launch. **Install and quit** checks unsaved tabs first. The beta feed and signed installers are separate release steps.
+Automatic checks can be disabled in Settings. The client reads `rune-latest.json` from the dedicated GitHub release tag `rune-beta`. The feed needs a newer semantic `version` and a `platforms` map keyed by Rust OS and architecture. Each entry has a `url` under that same release and a `signature` containing the base64-encoded detached Minisign signature. Installer filenames must match `JSONinja-Rune-{version}-{os}-{arch}` followed by `-setup.exe`, `.dmg` or `.AppImage` for Windows, macOS or Linux respectively. Both Mac architectures use the same macos-universal DMG. The portable ZIP cannot serve as an installer. Verification uses the existing update public key, both after download and before launch. The signed filename and version must match the feed. **Install and quit** checks unsaved tabs first. The beta feed and signed installers are separate release steps.
 
 ## Large files
 

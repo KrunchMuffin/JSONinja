@@ -1,0 +1,38 @@
+name: Rune prerelease packages
+
+on:
+  push:
+    branches: [codex/rune-prototype]
+    paths: ['packaging/rune/unix.sh', '.github/workflows/rune-packages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src-rune
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libfuse2
+      - run: rustup toolchain install
+      - run: cargo test --locked --release
+      - run: bash ../packaging/rune/unix.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rune-${{ runner.os }}
+          path: src-rune/target/packages/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

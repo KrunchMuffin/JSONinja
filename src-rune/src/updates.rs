@@ -71,7 +71,12 @@ fn select(mut feed: Feed, os: &str, arch: &str) -> Job {
         "macos" => ".dmg",
         _ => return Err("Unsupported platform".into()),
     };
-    let filename = format!("JSONinja-Rune-{version}-{platform}{suffix}");
+    let target = if os == "macos" {
+        "macos-universal"
+    } else {
+        &platform
+    };
+    let filename = format!("JSONinja-Rune-{version}-{target}{suffix}");
     if asset.url != format!("{RELEASES}/download/rune-beta/{filename}")
         || asset.signature.trim().is_empty()
     {
@@ -79,7 +84,7 @@ fn select(mut feed: Feed, os: &str, arch: &str) -> Job {
     }
     Ok(ResultKind::Found(version.to_string(), asset))
 }
-fn verify(data: &[u8], signature: &str) -> Result<(), String> {
+fn verify(data: &[u8], signature: &str, filename: &str, version: &str) -> Result<(), String> {
     let cfg: serde_json::Value =
         serde_json::from_str(include_str!("../../src-tauri/tauri.conf.json"))
             .map_err(|e| e.to_string())?;
@@ -94,11 +99,23 @@ fn verify(data: &[u8], signature: &str) -> Result<(), String> {
     )?)
     .map_err(|e| e.to_string())?;
     let sig = Signature::decode(&decode(signature)?).map_err(|e| e.to_string())?;
-    key.verify(data, &sig, false).map_err(|e| e.to_string())
+    key.verify(data, &sig, false).map_err(|e| e.to_string())?;
+    if !sig
+        .trusted_comment()
+        .ends_with(&format!("\tfile:{filename}\tversion:{version}"))
+    {
+        return Err("Signature does not match the requested release and filename".into());
+    }
+    Ok(())
 }
-fn download(asset: Asset) -> Job {
+fn download(asset: Asset, version: String) -> Job {
     let bytes = get(&asset.url, 512 << 20)?;
-    verify(&bytes, &asset.signature)?;
+    verify(
+        &bytes,
+        &asset.signature,
+        asset.url.rsplit('/').next().unwrap_or_default(),
+        &version,
+    )?;
     let dir = dirs::cache_dir()
         .ok_or("Missing cache directory")?
         .join("jsoninja-rune");
@@ -147,7 +164,8 @@ impl Updates {
         if let Some(a) = self.asset.clone() {
             self.manual = true;
             self.message = "Downloading and verifying…".into();
-            self.run(move || download(a))
+            let version = self.version.clone();
+            self.run(move || download(a, version))
         }
     }
     pub fn install(&self) -> Result<(), String> {
@@ -156,6 +174,8 @@ impl Updates {
         verify(
             &std::fs::read(path).map_err(|e| e.to_string())?,
             &asset.signature,
+            asset.url.rsplit('/').next().unwrap_or_default(),
+            &self.version,
         )?;
         #[cfg(target_os = "linux")]
         {
@@ -197,7 +217,30 @@ impl Updates {
 }
 #[test]
 fn no_unsigned_updates() {
-    assert!(verify(b"fixture", "dW5zaWduZWQ=").is_err())
+    assert!(verify(b"fixture", "dW5zaWduZWQ=", "fixture", "1").is_err())
+}
+
+#[test]
+#[ignore = "requires release artifacts in JSONINJA_RELEASE_DIR"]
+fn verify_release_assets() {
+    let dir = PathBuf::from(std::env::var_os("JSONINJA_RELEASE_DIR").unwrap());
+    let version = env!("CARGO_PKG_VERSION");
+    let mut count = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|s| s != "sig") {
+            continue;
+        }
+        let file = path.file_stem().unwrap().to_str().unwrap();
+        let data = std::fs::read(dir.join(file)).unwrap();
+        let sig = std::fs::read_to_string(&path).unwrap();
+        verify(&data, &sig, file, version).unwrap();
+        assert!(verify(&data, &sig, file, "0.0.0").is_err());
+        assert!(verify(&data, &sig, "other", version).is_err());
+        println!("Verified {file}");
+        count += 1;
+    }
+    assert!(count > 0);
 }
 
 #[test]
