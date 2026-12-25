@@ -51,15 +51,15 @@ Automatic checks can be disabled in Settings. The client reads `rune-latest.json
 
 ## Large files
 
-For UTF-8 top-level arrays and JSON Lines of at least 1 MiB with enough records to fill a window, Windows reads short, read-only memory maps. The file stays open with shared reads only. Close it before modifying or replacing the source. On Unix the reader uses positional reads. The reader starts with 4 MiB views and retries across boundaries with windows up to 64 MiB. Oversized individual records can fail to load.
+For UTF-8 top-level arrays, top-level objects and JSON Lines of at least 1 MiB with enough records to fill a window, Windows reads short, read-only memory maps. The file stays open with shared reads only. Close it before modifying or replacing the source. On Unix the reader uses positional reads. The reader starts with 4 MiB views and retries across boundaries with windows up to 64 MiB. Oversized individual records can fail to load.
 
-The first window opens while a worker scans the file. The count grows during indexing. The worker stores an offset every 1,000 records or roughly 1 MiB of input. **Last** waits for indexing to finish before jumping to the last record. **Record #** and **Go** use one-based positions within the indexed range. Array labels retain the original zero-based indices.
+The first window opens while a worker scans the file. The count grows during indexing. The worker stores an offset every 1,000 records or roughly 1 MiB of input. **Last** waits for indexing to finish before jumping to the last record. **Record #** and **Go** use one-based positions within the indexed range. Array labels retain the original zero-based indices. In a top-level object each member is a record labeled with its key, and repeated keys each keep their own row. A member of at least 1 MiB is opened instead, at any depth below the top-level object, so the items of `{"data": {"rows": [...]}}` become records under rows for `data` and `rows`. Those container rows show `[ … ]` or `{ … }` because only part of them is loaded. They stay open when you choose **Collapse**, and their values cannot be copied whole. A match on a container name counts once, with the first record inside it. Large arrays or objects inside a top-level array stay single records.
 
 Scrolling near an edge shifts half the decoded window and retains overlapping folds. **First**, **Previous** and **Next** move directly. The scrollbar, gutter and fold controls refer to the current window. Set `JSONINJA_WINDOW_RECORDS` to change the default of 256 records (32–1,024). This bounds record count. Decoded bytes depend on record complexity.
 
-**Find** runs a separate scan and displays matches after it finishes. Navigation then uses matching record positions. **Clear** cancels search and returns to the first window. A later structural error can appear after the first rows are visible. Some errors appear only when decoding a record.
+**Find** runs a separate scan and displays matches after it finishes. Navigation then uses matching record positions. **Clear** cancels search and returns to the first window. A later structural error can appear after the first rows are visible. When indexing finds a structural error in a file of up to 128 MiB, the whole source opens in the editor for repair. Larger files show the error and keep the rows already read. Some errors appear only when decoding a record.
 
-Other documents, including top-level objects, still use a full tree. Very large individual records can require substantial memory. Select a record in a mapped file and choose **Edit record**. Saving streams the original bytes around the replacement to a new file, then opens that copy. The mapped original stays unchanged. In the tree, **Format** and **Minify** export the entire mapped array in the background. JSON Lines keeps one record per physical line. Statistics apply to the decoded window. JSONC and JSON5 still use full-document parsing.
+Other documents still use a full tree. That includes files with too few records to fill a window and objects whose first window contains a record over the read limit. Very large individual records can require substantial memory. Select a record in a mapped file and choose **Edit record**. For an object member this edits the value and leaves the key alone. Saving streams the original bytes around the replacement to a new file, then opens that copy. The mapped original stays unchanged. In the tree, **Format** and **Minify** export the entire mapped document in the background. JSON Lines keeps one record per physical line. Statistics apply to the decoded window. JSONC and JSON5 still use full-document parsing.
 
 Run the tests and render a real file without opening a window in a fresh PowerShell session.
 
@@ -72,7 +72,7 @@ cargo run --locked -- --snap target/real.png
 
 ## Background performance test
 
-Generate a UTF-8 array fixture and run the release-mode test without opening a window. The first three milestones are cumulative seconds to load the initial window, lay out the first frame and process a wheel event. The test checks 100 scroll steps, waits for the index, scrolls another 360 steps across a window boundary and clicks **Last** to verify the final ID and message. The optional search checks the last message. Index and search durations use seconds. Scroll percentiles and the last-record jump use milliseconds. These runtime timings exclude desktop presentation.
+Generate a UTF-8 array fixture, or add `--object` for a keyed object saved as `<records>-object.json` or `--wrapped` for `{"items": [...]}` saved as `<records>-wrapped.json`, and run the release-mode test without opening a window. The first three milestones are cumulative seconds to load the initial window, lay out the first frame and process a wheel event. The test checks 100 scroll steps, waits for the index, scrolls another 360 steps across a window boundary and clicks **Last** to verify the final ID and message. The optional search checks the last message. Index and search durations use seconds. Scroll percentiles and the last-record jump use milliseconds. These runtime timings exclude desktop presentation.
 
 ```powershell
 Set-Location F:\JSONinja\src-rune
@@ -83,3 +83,15 @@ cargo test --release --locked benchmark::profile_array -- --ignored --nocapture
 ```
 
 For the 10.22 GB test use `74000000` in both the generator and file path. The generator creates a new file and refuses to overwrite an existing fixture. Run the benchmark with the default window size.
+
+### Compared with beta 1
+
+`benchmark::profile_open` opens a file, waits for indexing and searches for `JSONINJA_QUERY`. These are medians of three warm-cache runs per build on 2026-12-25 with one million records (134–151 MB), on Windows 11 with a Ryzen 7 5700X. Beta 1 is `1bbbe82`. Runs were headless, so window creation and desktop presentation are excluded. Memory is the peak working set of the whole run.
+
+| File | First frame, beta 1 | First frame, now | Search, beta 1 | Search, now | Memory, beta 1 | Memory, now |
+| --- | --- | --- | --- | --- | --- | --- |
+| Array | 0.037 s | 0.031 s | 0.44 s | 0.49 s | 34 MiB | 35 MiB |
+| Keyed object | 7.20 s | 0.034 s | 0.75 s | 0.58 s | 1,502 MiB | 35 MiB |
+| Wrapped array | 6.30 s | 0.036 s | 0.76 s | 0.45 s | 1,438 MiB | 35 MiB |
+
+Beta 1 already indexed plain arrays, so differences in that row are within run-to-run variation.

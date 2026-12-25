@@ -12,6 +12,8 @@ pub struct Node {
     pub parent: Option<usize>,
     pub folded: bool,
     pub end: usize,
+    /// A container whose children are only those in the current window.
+    pub partial: bool,
 }
 
 #[derive(Default)]
@@ -19,6 +21,9 @@ pub struct Tree {
     pub nodes: Vec<Node>,
     pub visible: Vec<usize>,
     pub hits: Vec<usize>,
+    /// Root node of each record in a mapped window.
+    pub records: Vec<usize>,
+    open: Vec<(u64, usize)>,
     stats: [usize; 6],
 }
 
@@ -44,6 +49,47 @@ impl Tree {
         }
         tree.filter("");
         Ok(tree)
+    }
+
+    /// Add a mapped record below the containers in `chain`, given as offset, key and kind.
+    pub fn record(&mut self, chain: &[(u64, String, bool)], key: String, v: Value) {
+        let same = self
+            .open
+            .iter()
+            .zip(chain)
+            .take_while(|(a, b)| a.0 == b.0)
+            .count();
+        self.open.truncate(same);
+        for (at, key, object) in &chain[same..] {
+            let depth = self.open.len();
+            self.stats[0] += 2;
+            self.stats[1] += usize::from(*object);
+            self.stats[if *object { 2 } else { 3 }] += 1;
+            self.stats[5] = self.stats[5].max(depth + 1);
+            self.nodes.push(Node {
+                key: key.clone(),
+                value: if *object { "{ … }" } else { "[ … ]" }.into(),
+                depth,
+                parent: self.open.last().map(|o| o.1),
+                folded: false,
+                end: 0,
+                partial: true,
+            });
+            self.open.push((*at, self.nodes.len() - 1));
+        }
+        self.records.push(self.nodes.len());
+        self.push(key, v, self.open.last().map(|o| o.1), self.open.len());
+        for (_, id) in &self.open {
+            self.nodes[*id].end = self.nodes.len()
+        }
+    }
+    /// The record holding `id`, or the next one when `id` is a container.
+    pub fn record_at(&self, id: usize) -> usize {
+        if self.nodes.get(id).is_some_and(|n| n.partial) {
+            self.records.partition_point(|r| *r < id)
+        } else {
+            self.records.partition_point(|r| *r <= id).saturating_sub(1)
+        }
     }
 
     // Preorder spans let a collapsed branch skip its entire subtree.
@@ -77,6 +123,7 @@ impl Tree {
             parent,
             folded: depth >= 3,
             end: 0,
+            partial: false,
         });
         match v {
             Value::Object(m) => {

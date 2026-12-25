@@ -89,6 +89,154 @@ fn streamed_edit_changes_exactly_one_record() {
     );
 }
 #[test]
+fn large_objects_edit_and_export_by_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("map.json");
+    let copy = dir.path().join("copy.json");
+    let raw = format!(
+        "{{{}{}\"tail\" : {{\"n\":1e400}} }}\n",
+        " ".repeat(1 << 20),
+        "\"k\\u0031\":[1.10],".repeat(1500)
+    );
+    fs::write(&path, &raw).unwrap();
+    let mut s = State::new();
+    s.load(&path);
+    s.records.as_mut().unwrap().wait().unwrap();
+    for pretty in [true, false] {
+        let r = s.records.as_ref().unwrap();
+        r.export(copy.clone(), pretty).recv().unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(&copy).unwrap(),
+            formats::reflow(&raw, Format::Json, pretty).unwrap()
+        );
+    }
+    s.navigate(|r| r.count() - 1);
+    s.edit();
+    assert_eq!(s.editor.text, r#"{"n":1e400}"#);
+    s.editor.replace_text("[2]");
+    s.changed();
+    s.write(&copy, false).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        raw.replace(r#"{"n":1e400}"#, "[2]")
+    );
+}
+#[test]
+fn wrapped_arrays_scroll_edit_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wrapped.json");
+    let copy = dir.path().join("copy.json");
+    let items = (0..15000)
+        .map(|i| format!("{{\"n\":{i}.0,\"pad\":\"{}\"}}", "p".repeat(60)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let raw =
+        format!("{{ \"a\":1, \"list\":[{items}], \"blank\":[], \"data\":{{\"rows\":[{items}]}} }}");
+    fs::write(&path, &raw).unwrap();
+    let mut s = State::new();
+    s.load(&path);
+    s.records.as_mut().unwrap().wait().unwrap();
+    for pretty in [true, false] {
+        let r = s.records.as_ref().unwrap();
+        r.export(copy.clone(), pretty).recv().unwrap().unwrap();
+        assert!(
+            fs::read_to_string(&copy).unwrap()
+                == formats::reflow(&raw, Format::Json, pretty).unwrap(),
+            "pretty {pretty}"
+        );
+    }
+    let mut rt = Runtime::new(
+        s,
+        view,
+        (960., 660.),
+        Env {
+            scale: 1.,
+            system_dark: true,
+        },
+    );
+    // Folded records keep the scroll distance short.
+    rt.state.fold_all(true);
+    rt.poll = Some(State::poll);
+    rt.frame(0.);
+    for direction in [-1., 1.] {
+        for _ in 0..90 {
+            rt.wheel(450., 360., 120. * direction);
+            rt.frame(1. / 60.);
+        }
+        let start = rt.state.records.as_ref().unwrap().start;
+        assert!(
+            if direction < 0. {
+                start >= 128
+            } else {
+                start == 0
+            },
+            "{start}"
+        );
+    }
+    let s = &mut rt.state;
+    s.fold_all(true);
+    assert_eq!(
+        s.tree.visible.len(),
+        257,
+        "records fold, their container stays open"
+    );
+    s.fold_all(false);
+    s.navigate(|r| r.count() - 1);
+    assert_eq!(s.tree.path(0), "$.data");
+    assert_eq!(s.tree.path(2), "$.data.rows[14999]");
+    // A container row edits the first record inside it.
+    for id in [0, 2, 3] {
+        s.selected = Some(id);
+        s.edit();
+        assert!(s.editor.text.starts_with("{\"n\":14999.0"));
+        s.cancel_record();
+    }
+    s.edit();
+    s.editor.replace_text("true");
+    s.changed();
+    s.write(&copy, false).unwrap();
+    let saved = fs::read_to_string(&copy).unwrap();
+    assert!(saved.ends_with("}, true]} }"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+}
+#[test]
+fn a_shorter_tree_survives_rows_of_the_previous_one() {
+    let mut rt = workspace_runtime();
+    let long = format!("[{}0]", "0,".repeat(5000));
+    rt.state.fill(long, Codec::default());
+    rt.frame(0.02);
+    rt.wheel(450., 360., -600.);
+    // Change the state without telling the runtime, as a late row request would find it.
+    rt.state.tree = crate::tree::Tree::parse("true", false).unwrap();
+    rt.frame(0.02);
+    rt.wheel(450., 360., -600.);
+    rt.frame(0.02);
+}
+#[test]
+fn late_errors_in_mapped_files_open_for_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, open, item, close) in [
+        ("a.json", "[", "1,", "2 3]"),
+        ("o.json", "{", "\"a\":1,", "\"b\" 2}"),
+    ] {
+        let path = dir.path().join(name);
+        let raw = format!("{open}{}{}{close}", " ".repeat(1 << 20), item.repeat(1500));
+        fs::write(&path, &raw).unwrap();
+        let mut s = State::new();
+        s.load(&path);
+        assert!(s.records.is_some());
+        while s.records.as_ref().is_some_and(Records::busy) {
+            s.refresh();
+            std::thread::yield_now();
+        }
+        assert!(s.records.is_none() && s.editing && !s.dirty, "{name}");
+        assert!(s.error.is_some());
+        assert_eq!(s.editor.text, raw);
+        assert_eq!(s.path, Some(path.canonicalize().unwrap()));
+    }
+}
+#[test]
 fn editor_and_settings_navigation() {
     let mut rt = Runtime::new(
         State::new(),

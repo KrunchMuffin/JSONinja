@@ -124,8 +124,11 @@ impl Document {
             ))
         }
         if let Some(error) = r.error() {
+            let error = error.to_owned();
             self.pending_last = false;
-            self.error = Some(error.to_owned());
+            if !self.repair_mapped() {
+                self.error = Some(error);
+            }
         } else if self.pending_last && !r.busy() {
             self.navigate(|r| r.count().saturating_sub(1));
         } else if !self.query.is_empty() && !r.busy() {
@@ -182,29 +185,20 @@ impl Document {
             }
         };
         // Carry folds across the overlap, then rebase the bounded scroll surface.
-        let roots = |t: &Tree| {
-            t.nodes
-                .iter()
-                .enumerate()
-                .filter_map(|(i, n)| n.parent.is_none().then_some(i))
-                .collect::<Vec<_>>()
-        };
-        let a = roots(&self.tree);
-        let b = roots(&tree);
+        let a = &self.tree.records;
+        let b = &tree.records;
         let delta = next.abs_diff(start);
         let (old, new) = if forward { (delta, 0) } else { (0, delta) };
         if a.len() <= old || b.len() <= new {
             return changed;
         }
-        for (from, to) in self.tree.nodes[a[old]..]
-            .iter()
-            .zip(&mut tree.nodes[b[new]..])
-        {
+        let (from, to) = (a[old], b[new]);
+        for (from, to) in self.tree.nodes[from..].iter().zip(&mut tree.nodes[to..]) {
             to.folded = from.folded;
         }
         tree.filter("");
-        let removed = self.tree.visible.partition_point(|i| *i < a[old]);
-        let inserted = tree.visible.partition_point(|i| *i < b[new]);
+        let removed = self.tree.visible.partition_point(|i| *i < from);
+        let inserted = tree.visible.partition_point(|i| *i < to);
         let target = (y + (inserted as f32 - removed as f32) * 29.).max(0.);
         self.records.as_mut().unwrap().start = next;
         self.previous = Some((generation, target));
@@ -276,7 +270,7 @@ impl Document {
             self.search();
         }
         for n in &mut self.tree.nodes {
-            n.folded = fold && (self.records.is_some() || n.depth > 0);
+            n.folded = fold && !n.partial && (self.records.is_some() || n.depth > 0);
         }
         self.field.replace_text("");
         self.tree.filter("");

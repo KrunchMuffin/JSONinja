@@ -264,7 +264,7 @@ fn rail(s: &State, p: Palette) -> El {
     } else if !s.editing {
         top = top.child(
             label(
-                "Format and Minify export the full array to a separate file.",
+                "Format and Minify export the whole document to a separate file.",
                 12.,
                 p.dim,
             )
@@ -504,7 +504,9 @@ fn tree_row(s: &State, i: usize) -> El {
     let p = Palette::new(&s.prefs);
     let d = &s.active;
     let a = &s.prefs;
-    let id = d.tree.visible[i];
+    let Some(&id) = d.tree.visible.get(i) else {
+        return el();
+    };
     let n = &d.tree.nodes[id];
     let branch = n.end > id + 1;
     let f = mono(a);
@@ -639,10 +641,13 @@ fn tree_row(s: &State, i: usize) -> El {
     r = r.child(data.on_press(move |s: &mut State| s.select(id)));
     if current {
         r = r.child(btn(p, "copy-path", "Copy path", State::copy_path));
-        r = r.child(btn(p, "copy-value", "Copy value", move |s| {
-            let content = s.tree.content(id);
-            s.copy(content)
-        }))
+        // Only part of a mapped container is loaded, so its value cannot be copied whole.
+        if !n.partial {
+            r = r.child(btn(p, "copy-value", "Copy value", move |s| {
+                let content = s.tree.content(id);
+                s.copy(content)
+            }))
+        }
     }
     r
 }
@@ -728,7 +733,11 @@ fn viewer(s: &State, p: Palette) -> El {
         .virtual_rows(
             s.tree.visible.len(),
             29.,
-            |s: &State, i| format!("node-{}", s.tree.visible[i]).into(),
+            // Rune may ask about rows of the previous tree before the view is rebuilt.
+            |s: &State, i| match s.tree.visible.get(i) {
+                Some(id) => format!("node-{id}").into(),
+                None => format!("gone-{i}").into(),
+            },
             tree_row,
         );
     root.child(

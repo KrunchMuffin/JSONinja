@@ -1,4 +1,4 @@
-use crate::source::{Cursor, Position, Source};
+use crate::source::{Cursor, Position, Record, Shape, Source};
 use crate::tree::{Scope, Tree};
 use std::{
     path::Path,
@@ -28,42 +28,58 @@ struct Batch {
     finished: Option<Result<(), String>>,
     elapsed: f64,
 }
-fn label(lines: bool, p: Position) -> String {
-    if lines {
-        format!("Line {}", p.line)
-    } else {
-        format!("[{}]", p.record)
-    }
+fn label(shape: Shape, r: &Record) -> Result<String, String> {
+    Ok(match r.key {
+        Some(key) => shown(key, r)?,
+        None if shape == Shape::Lines => format!("Line {}", r.pos.line),
+        None => format!("[{}]", r.pos.item),
+    })
 }
-fn append(t: &mut Tree, lines: bool, p: Position, raw: &str) -> Result<(), String> {
-    let mut key = label(lines, p);
-    let v = match serde_json::from_str(raw) {
+/// Match the escapes the full tree shows.
+fn shown(key: &str, r: &Record) -> Result<String, String> {
+    Ok(serde_json::from_str::<serde_json::Value>(key)
+        .map_err(|e| format!("Key of record {}: {e}", r.pos.record + 1))?
+        .to_string())
+}
+fn append(t: &mut Tree, shape: Shape, r: &Record) -> Result<(), String> {
+    let mut key = label(shape, r)?;
+    let v = match serde_json::from_str(r.raw) {
         Ok(v) => v,
-        Err(_) if lines => {
+        Err(_) if shape == Shape::Lines => {
             key.push_str(" (unreadable)");
-            serde_json::Value::String(raw.to_owned())
+            serde_json::Value::String(r.raw.to_owned())
         }
         Err(e) => return Err(format!("{key}: {e}")),
     };
-    t.push(key, v, None, 0);
+    let chain = r
+        .pos
+        .chain()
+        .into_iter()
+        .map(|o| Ok((o.at, shown(&o.key, r)?, o.object)))
+        .collect::<Result<Vec<_>, String>>()?;
+    t.record(&chain, key, v);
     Ok(())
 }
-fn matches(lines: bool, p: Position, raw: &str, q: &str, scope: &Scope) -> Result<bool, String> {
+fn matches(shape: Shape, r: &Record, q: &str, scope: &Scope) -> Result<bool, String> {
     if q.is_empty() {
         return Ok(true);
     }
     // A literal word cannot match synthetic array indices or container counts.
+    let absent = |s: &str| !s.contains('\\') && !s.to_lowercase().contains(q);
     if q.bytes().any(|c| c.is_ascii_alphabetic())
-        && !raw.contains('\\')
-        && !(lines && ("line ".contains(q) || q.starts_with("line ")))
-        && !raw.to_lowercase().contains(q)
+        && !(shape == Shape::Lines && ("line ".contains(q) || q.starts_with("line ")))
+        && !(r.pos.outer.is_some() && r.pos.item == 0)
+        && r.key.is_none_or(absent)
+        && absent(r.raw)
     {
         return Ok(false);
     }
     let mut t = Tree::default();
-    append(&mut t, lines, p, raw)?;
+    append(&mut t, shape, r)?;
     t.scoped(q, scope);
-    Ok(!t.visible.is_empty())
+    // A matching container name counts once, with the first record inside it.
+    let introduced = if r.pos.item == 0 { 0 } else { t.records[0] };
+    Ok(t.hits.last().is_some_and(|id| *id >= introduced))
 }
 impl Index {
     fn scan(source: Arc<Source>, start: Position, q: String, scope: Scope) -> Self {
@@ -77,26 +93,28 @@ impl Index {
             let mut bad = 0;
             let mut next = 0;
             let result = (|| -> Result<(), String> {
-                loop {
-                    let pos = cursor.pos;
-                    let Some((p, raw)) = cursor.next()? else {
-                        break;
-                    };
-                    if source.lines && serde_json::from_str::<serde::de::IgnoredAny>(raw).is_err() {
+                while let Some(r) = cursor.next()? {
+                    if source.shape == Shape::Lines
+                        && serde_json::from_str::<serde::de::IgnoredAny>(r.raw).is_err()
+                    {
                         bad += 1
                     }
-                    if matches(source.lines, p, raw, &q, &scope)? {
+                    let hit = matches(source.shape, &r, &q, &scope)?;
+                    let record = r.pos.record;
+                    if hit {
+                        let at = cursor.checkpoint.offset;
                         if (count == 0 && !q.is_empty())
-                            || (count > 0 && (count % STEP == 0 || pos.offset - prev >= 1 << 20))
+                            || (count > 0
+                                && (count % STEP == 0 || at - prev >= 1 << 20 || cursor.entered))
                         {
-                            batch.points.push((count, pos));
-                            prev = pos.offset;
+                            prev = at;
+                            batch.points.push((count, cursor.checkpoint.clone()));
                         }
                         count += 1;
                     }
                     // Dropping a document or starting another search cancels this worker.
-                    if p.record >= next {
-                        next = p.record + 16384;
+                    if record >= next {
+                        next = record + 16384;
                         batch.bad = bad;
                         batch.count = count;
                         if tx.send(std::mem::take(&mut batch)).is_err() {
@@ -175,27 +193,34 @@ impl Records {
         if std::fs::metadata(path).map_err(|e| e.to_string())?.len() < 1 << 20 {
             return Self::small(path, lines);
         }
-        let file = Source::open(path, lines).map_err(|e| e.to_string())?;
-        let initial = file.start()?;
+        let (file, initial) = Source::open(path, lines)?;
         if let Some(first) = initial {
-            let mut c = Cursor::new(file.clone(), first);
+            let mut c = Cursor::new(file.clone(), first.clone());
             let limit = std::env::var("JSONINJA_WINDOW_RECORDS")
                 .ok()
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(PAGE)
                 .clamp(32, 1024);
             let mut tree = Tree::default();
+            let mut start = None;
             for _ in 0..limit {
-                let Some((p, raw)) = c.next()? else {
-                    return Self::small(path, lines);
+                let r = match c.next() {
+                    Ok(Some(r)) => r,
+                    // Objects often wrap one huge member, which only the full tree can show.
+                    Err(e) if file.shape != Shape::Object => return Err(e),
+                    _ => return Self::small(path, lines),
                 };
-                append(&mut tree, lines, p, raw)?;
+                append(&mut tree, file.shape, &r)?;
+                start.get_or_insert_with(|| c.checkpoint.clone());
             }
             tree.filter("");
-            let mut index = Index::scan(file.clone(), first, String::new(), Scope::default());
+            let mut index =
+                Index::scan(file.clone(), first.clone(), String::new(), Scope::default());
             index.count = limit;
             // The first window is navigable even before the worker gets CPU time.
-            index.points.push((0, first));
+            index
+                .points
+                .push((0, start.unwrap_or_else(|| first.clone())));
             return Ok((
                 tree,
                 Some(Self {
@@ -249,21 +274,21 @@ impl Records {
             return Ok(t);
         }
         let mut point = index.points.partition_point(|(i, _)| *i <= start) - 1;
-        let (mut ordinal, pos) = index.points[point];
-        let mut c = Cursor::new(self.source.clone(), pos);
+        let &(mut ordinal, ref pos) = &index.points[point];
+        let mut c = Cursor::new(self.source.clone(), pos.clone());
         while ordinal < end {
-            if let Some(&(next, pos)) = index.points.get(point + 1)
-                && next == ordinal
+            if let Some((next, pos)) = index.points.get(point + 1)
+                && *next == ordinal
             {
                 point += 1;
-                c = Cursor::new(self.source.clone(), pos);
+                c = Cursor::new(self.source.clone(), pos.clone());
             }
-            let Some((p, raw)) = c.next()? else {
+            let Some(r) = c.next()? else {
                 return Err("File ended before the indexed position".into());
             };
-            if matches(self.source.lines, p, raw, &needle, &self.scope)? {
+            if matches(self.source.shape, &r, &needle, &self.scope)? {
                 if ordinal >= start {
-                    append(&mut t, self.source.lines, p, raw)?
+                    append(&mut t, self.source.shape, &r)?
                 }
                 ordinal += 1;
             }
@@ -280,13 +305,15 @@ impl Records {
         if ordinal >= index.count {
             return Err("Record unavailable".into());
         }
-        let (mut at, pos) = index.points[index.points.partition_point(|(i, _)| *i <= ordinal) - 1];
-        let mut c = Cursor::new(self.source.clone(), pos);
+        let &(mut at, ref pos) =
+            &index.points[index.points.partition_point(|(i, _)| *i <= ordinal) - 1];
+        let mut c = Cursor::new(self.source.clone(), pos.clone());
         let needle = q.to_lowercase();
-        while let Some((p, raw)) = c.next()? {
-            if matches(self.source.lines, p, raw, &needle, &self.scope)? {
+        while let Some(r) = c.next()? {
+            if matches(self.source.shape, &r, &needle, &self.scope)? {
                 if at == ordinal {
-                    return Ok((p.offset..p.offset + raw.len() as u64, raw.into()));
+                    let start = r.pos.offset;
+                    return Ok((start..start + r.raw.len() as u64, r.raw.into()));
                 }
                 at += 1
             }
@@ -299,7 +326,7 @@ impl Records {
         range: std::ops::Range<u64>,
         text: &str,
     ) -> Result<(), String> {
-        if self.source.lines && text.contains(['\n', '\r']) {
+        if self.source.shape == Shape::Lines && text.contains(['\n', '\r']) {
             return Err("A JSON Lines record must fit on one line.".into());
         }
         serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(|e| e.to_string())?;
@@ -309,32 +336,73 @@ impl Records {
     pub fn export(&self, path: std::path::PathBuf, pretty: bool) -> Receiver<Result<(), String>> {
         let (send, receive) = mpsc::channel();
         let file = self.source.clone();
-        let first = self.first;
+        let first = self.first.clone();
         std::thread::spawn(move || {
             use std::io::{BufWriter, Write};
             let job = crate::storage::atomic(&path, |out| {
                 let mut out = BufWriter::new(out);
+                let ends = |object| if object { ("{", "}") } else { ("[", "]") };
+                let root = file.shape == Shape::Object;
                 let mut cursor = Cursor::new(file, first);
-                out.write_all(b"[")?;
-                while let Some((pos, raw)) = cursor.next().map_err(std::io::Error::other)? {
-                    if pos.record > 0 {
+                // Offset, closing bracket and whether anything was written inside.
+                let mut open = vec![(0, ends(root).1, false)];
+                let line = |out: &mut BufWriter<_>, depth: usize| {
+                    if pretty {
+                        write!(out, "\n{:1$}", "", depth * 2)
+                    } else {
+                        Ok(())
+                    }
+                };
+                let close = |out: &mut BufWriter<_>, open: &mut Vec<(u64, &str, bool)>| {
+                    let (_, end, filled) = open.pop().unwrap();
+                    if filled {
+                        line(out, open.len())?
+                    }
+                    out.write_all(end.as_bytes())
+                };
+                let entry = |out: &mut BufWriter<_>,
+                             open: &mut Vec<(u64, &str, bool)>,
+                             key: Option<&str>| {
+                    if std::mem::replace(&mut open.last_mut().unwrap().2, true) {
                         out.write_all(b",")?
                     }
-                    if pretty {
-                        out.write_all(b"\n  ")?
+                    line(out, open.len())?;
+                    if let Some(key) = key {
+                        out.write_all(key.as_bytes())?;
+                        out.write_all(if pretty { b": " } else { b":" })?
                     }
-                    let text = crate::formats::reflow(raw, crate::Format::Json, pretty)
+                    Ok::<_, std::io::Error>(())
+                };
+                out.write_all(ends(root).0.as_bytes())?;
+                while let Some(r) = cursor.next().map_err(std::io::Error::other)? {
+                    let chain = r.pos.chain();
+                    let same = open[1..]
+                        .iter()
+                        .zip(&chain)
+                        .take_while(|(a, b)| a.0 == b.at)
+                        .count();
+                    while open.len() > same + 1 {
+                        close(&mut out, &mut open)?
+                    }
+                    for outer in &chain[same..] {
+                        entry(&mut out, &mut open, Some(&outer.key))?;
+                        let (start, end) = ends(outer.object);
+                        out.write_all(start.as_bytes())?;
+                        open.push((outer.at, end, false));
+                    }
+                    entry(&mut out, &mut open, r.key)?;
+                    let text = crate::formats::reflow(r.raw, crate::Format::Json, pretty)
                         .map_err(std::io::Error::other)?;
                     if pretty {
-                        out.write_all(text.replace('\n', "\n  ").as_bytes())?
+                        let indent = format!("\n{:1$}", "", open.len() * 2);
+                        out.write_all(text.replace('\n', &indent).as_bytes())?
                     } else {
                         out.write_all(text.as_bytes())?
                     }
                 }
-                if pretty && cursor.pos.record > 0 {
-                    out.write_all(b"\n")?
+                while !open.is_empty() {
+                    close(&mut out, &mut open)?
                 }
-                out.write_all(b"]")?;
                 out.flush()
             });
             let _ = send.send(job.map_err(|e| e.to_string()));
@@ -348,7 +416,7 @@ impl Records {
         } else {
             Some(Index::scan(
                 self.source.clone(),
-                self.first,
+                self.first.clone(),
                 q.to_lowercase(),
                 self.scope.clone(),
             ))
@@ -431,6 +499,186 @@ mod tests {
         assert!(Records::open(format!("{input} false"), false).is_err());
         input.pop();
         assert!(Records::open(input, false).is_err());
+    }
+
+    #[test]
+    fn indexed_object_keeps_keys_and_finds_unloaded_members() {
+        let mut input = format!("\u{feff}{{{}", " ".repeat(1 << 20));
+        for i in 0..1500 {
+            input.push_str(&format!("\"id-{i}\" : {{\"n\":{i}}} ,\n"));
+        }
+        input.push_str(r#""caf\u00e9, }" :"End"}"#);
+        let (first, r) = Records::open(input.clone(), false).unwrap();
+        let mut r = r.unwrap();
+        assert_eq!(r.count(), 1501);
+        assert_eq!(first.nodes[0].key, r#""id-0""#);
+        assert_eq!(first.path(1), r#"$["id-0"].n"#);
+        let page = r.page(1499, "").unwrap();
+        assert_eq!(page.nodes[1].value, "1499");
+        assert_eq!(page.nodes[2].key, r#""café, }""#);
+        let (range, raw) = r.record(1500, "").unwrap();
+        assert_eq!(raw, r#""End""#);
+        assert_eq!(
+            &input.as_bytes()[range.start as usize..range.end as usize],
+            b"\"End\""
+        );
+        for (query, key) in [("café", r#""café, }""#), ("id-1234", r#""id-1234""#)] {
+            r.search(query).unwrap();
+            r.wait().unwrap();
+            assert_eq!(r.count(), 1, "{query}");
+            assert_eq!(r.page(0, query).unwrap().nodes[0].key, key);
+        }
+        // Key filters see the member key as well as keys inside its value.
+        r.scope = Scope {
+            mode: 2,
+            keys: vec!["id-7".into()],
+        };
+        r.search("7").unwrap();
+        r.wait().unwrap();
+        assert_eq!(r.count(), 0);
+        r.scope.keys = vec!["n".into()];
+        r.search("1498").unwrap();
+        r.wait().unwrap();
+        assert_eq!(r.count(), 1);
+    }
+
+    #[test]
+    fn object_members_cross_view_edges() {
+        // Uneven sizes place view edges inside keys, separators and values.
+        let mut input = String::from("{");
+        for i in 0..2500 {
+            input.push_str(&format!(
+                "\"{i}-{}\" \n:  \"{}\",",
+                "k".repeat(i % 97),
+                "v".repeat(5000 + i % 13)
+            ));
+        }
+        input.push_str("\"last\":1}");
+        let (_, r) = Records::open(input, false).unwrap();
+        let r = r.unwrap();
+        assert_eq!(r.count(), 2501);
+        for at in [0, 700, 1650, 2400] {
+            let page = r.page(at, "").unwrap();
+            assert!(page.nodes[0].key.starts_with(&format!("\"{at}-")));
+        }
+        assert_eq!(r.page(2500, "").unwrap().nodes[0].key, "\"last\"");
+    }
+
+    #[test]
+    fn object_errors_and_wrapped_arrays() {
+        let prefix = format!("{{{}{}", " ".repeat(1 << 20), "\"a\":1,".repeat(1024));
+        for tail in [
+            "}",
+            "\"b\" 1}",
+            "b:1}",
+            "\"b\":}",
+            "\"b\":1]",
+            "\"b\":1} 2",
+            "\"b\":1",
+        ] {
+            assert!(
+                Records::open(format!("{prefix}{tail}"), false).is_err(),
+                "{tail}"
+            );
+        }
+        assert!(Records::open(format!("{prefix}\"b\":1}}\n"), false).is_ok());
+        // Too few records for a window: keep the complete tree.
+        let few = format!("{{\"items\":[0,\"{}\"]}}", "x".repeat(1 << 20));
+        let (tree, r) = Records::open(few, false).unwrap();
+        assert!(r.is_none());
+        assert_eq!(tree.nodes.len(), 4);
+    }
+
+    #[test]
+    fn wrapped_arrays_index_items_between_other_members() {
+        let items = |tag: &str, n: usize| {
+            (0..n)
+                .map(|i| format!("{{\"{tag}\":{i},\"pad\":\"{}\"}}", "p".repeat(600)))
+                .collect::<Vec<_>>()
+                .join(" ,\n")
+        };
+        // Two large arrays, one below another object, with small members around them.
+        let input = format!(
+            "{{\"version\":7, \"items\" : [{}], \"data\":{{\"next\":null,\"rows\":[{}],\"more\":[]}},\"total\":9}}",
+            items("a", 9000),
+            items("b", 3000)
+        );
+        let full = Tree::parse(&input, false).unwrap();
+        let (first, r) = Records::open(input.clone(), false).unwrap();
+        let mut r = r.unwrap();
+        assert_eq!(r.count(), 1 + 9000 + 1 + 3000 + 1 + 1);
+        assert_eq!(first.nodes[1].key, "\"items\"");
+        assert!(first.nodes[1].partial);
+        assert_eq!(first.nodes[1].end, first.nodes.len());
+
+        // Every record keeps the path and value it has in the complete tree.
+        let mut expected = std::collections::HashMap::new();
+        for id in 1..full.nodes.len() {
+            expected.insert(full.path(id), full.nodes[id].value.clone());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut at = 0;
+        while at < r.count() {
+            let page = r.page(at, "").unwrap();
+            assert_eq!(page.records.len(), r.limit.min(r.count() - at));
+            for (id, n) in page.nodes.iter().enumerate() {
+                let path = page.path(id);
+                if !n.partial {
+                    assert_eq!(expected[&path], n.value, "{path}");
+                }
+                seen.insert(path);
+            }
+            at += r.limit;
+        }
+        assert_eq!(seen.len(), expected.len());
+
+        let (range, raw) = r.record(9002, "").unwrap();
+        assert!(raw.starts_with("{\"b\":0,"));
+        assert_eq!(&input[range.start as usize..range.end as usize], raw);
+
+        // Index checkpoints inside a container resume there, and names match once.
+        for (query, count, path) in [
+            ("8999", 1, "$.items[8999]"),
+            ("rows", 1, "$.data.rows"),
+            ("total", 1, "$.total"),
+            ("absent", 0, ""),
+        ] {
+            r.search(query).unwrap();
+            r.wait().unwrap();
+            assert_eq!(r.count(), count, "{query}");
+            let page = r.page(0, query).unwrap();
+            assert_eq!(
+                page.hits.first().map_or(String::new(), |i| page.path(*i)),
+                path
+            );
+        }
+        r.scope = Scope {
+            mode: 2,
+            keys: vec!["b".into()],
+        };
+        r.search("2999").unwrap();
+        r.wait().unwrap();
+        assert_eq!(r.count(), 1);
+    }
+
+    #[test]
+    fn wrapped_arrays_report_broken_endings() {
+        let body = format!(
+            "{{\"items\":[{}0",
+            format!("\"{}\",", "x".repeat(1000)).repeat(1500)
+        );
+        assert!(
+            Records::open(format!("{body}]}}"), false)
+                .unwrap()
+                .1
+                .is_some()
+        );
+        for tail in ["", "]", "}", "]]", "]}}", "] 1}", ",]}", "],}", "],\"a\"}"] {
+            assert!(
+                Records::open(format!("{body}{tail}"), false).is_err(),
+                "{tail}"
+            );
+        }
     }
 
     #[test]

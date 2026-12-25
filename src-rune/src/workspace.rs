@@ -52,6 +52,8 @@ pub fn chooser() -> FileDialog {
         )
         .add_filter("All files", &["*"])
 }
+/// Files up to this size may be read into memory when they cannot be mapped.
+const WHOLE: u64 = 128 << 20;
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
     path.metadata().ok()?.modified().ok()
 }
@@ -105,17 +107,32 @@ impl Document {
                     d.generation += 1;
                     return Ok(d);
                 }
-                Err(e) if len > 128 << 20 => return Err(e),
+                Err(e) if len > WHOLE => return Err(e),
                 _ => (),
             }
         }
-        let (text, codec) = storage::read(&path, force)?;
-        d.fill(text, codec);
-        if force.is_none() && codec.encoding != 0 {
-            d.warning = Some("Invalid UTF-8 · Showing Latin-1. Choose Encoding to reload.".into());
-        }
-        d.bytes = len;
+        d.read_whole(&path, force, len)?;
         Ok(d)
+    }
+    fn read_whole(&mut self, path: &Path, force: Option<usize>, len: u64) -> Result<(), String> {
+        let (text, codec) = storage::read(path, force)?;
+        self.fill(text, codec);
+        if force.is_none() && codec.encoding != 0 {
+            self.warning =
+                Some("Invalid UTF-8 · Showing Latin-1. Choose Encoding to reload.".into());
+        }
+        self.bytes = len;
+        Ok(())
+    }
+    /// A mapped file with a structural error can only be repaired as source text.
+    pub fn repair_mapped(&mut self) -> bool {
+        if self.editing || !self.query.is_empty() || self.bytes > WHOLE {
+            return false;
+        }
+        let Some(path) = self.path.clone() else {
+            return false;
+        };
+        self.read_whole(&path, None, self.bytes).is_ok()
     }
     pub fn preview(&mut self) {
         self.validate_at = None;
@@ -236,18 +253,7 @@ impl Document {
             return;
         }
         if let Some(r) = &self.records {
-            let mut id = self.selected.unwrap_or(0);
-            while let Some(p) = self.tree.nodes.get(id).and_then(|n| n.parent) {
-                id = p
-            }
-            let ordinal = r.start
-                + self
-                    .tree
-                    .nodes
-                    .iter()
-                    .take(id)
-                    .filter(|n| n.parent.is_none())
-                    .count();
+            let ordinal = r.start + self.tree.record_at(self.selected.unwrap_or(0));
             match r.record(ordinal, &self.query) {
                 Ok((range, text)) => {
                     self.edit_range = Some(range);
@@ -670,7 +676,7 @@ impl State {
             return;
         }
         let Some(path) = chooser()
-            .set_title("Export the complete JSON array")
+            .set_title("Export the complete JSON document")
             .set_file_name(if pretty {
                 "formatted.json"
             } else {
