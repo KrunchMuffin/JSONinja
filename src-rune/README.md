@@ -38,7 +38,7 @@ Select a row to copy its JSONPath or value. Click the chevron to fold a branch. 
 - A value is read as JSON when it is a number, `true`, `false` or `null`, and as text otherwise. Use quotes for text such as `"5"`. The panel shows how a value is read. Numbers compare exactly at any length. Text compares by character order in **greater than** and **less than**, which suits ISO dates. **Contains** ignores case.
 - Apart from **is missing**, comparisons only match records that have the field. Unreadable lines never match.
 
-**Save matches** writes what the filter and search leave to a new file. JSON and JSON Lines keep each value as written, apart from JSONC and JSON5 sources and line breaks inside a JSON Lines record. Members of one object keep their names. CSV writes the fields you choose, with nested values as JSON text, a `(key)` column for object members and a byte order mark so Excel reads it as UTF-8. The column list covers every match, up to 500 fields.
+**Save matches** writes what the filter and search leave to a new file. JSON and JSON Lines keep each value as written, apart from JSONC and JSON5 sources and line breaks inside a JSON Lines record. Members of one object keep their names. CSV writes the fields you choose, with nested values as JSON text, a `(key)` column for object members and a byte order mark so Excel reads it as UTF-8. The column list covers every match, up to 500 fields. Text that a spreadsheet would run as a formula, such as `=1+1`, gets a leading apostrophe in CSV. Use JSON when another program needs the exact text.
 
 ## Tauri feature checklist
 

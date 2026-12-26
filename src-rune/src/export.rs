@@ -69,6 +69,21 @@ fn quoted(s: &str) -> String {
         s.to_owned()
     }
 }
+/// Spreadsheets run text that looks like a formula, so mark it as text with an apostrophe.
+/// Signed numbers and phone numbers cannot call anything and stay as they are.
+fn text_cell(s: &str) -> String {
+    let start = s.trim_start_matches(' ');
+    let formula = start.starts_with(['=', '@', '\t', '\r', '\n'])
+        || start.starts_with(['+', '-'])
+            && !start
+                .chars()
+                .all(|c| c.is_ascii_digit() || " +-().".contains(c));
+    if formula {
+        quoted(&format!("'{s}"))
+    } else {
+        quoted(s)
+    }
+}
 pub struct Sink<W: Write> {
     out: W,
     kind: Kind,
@@ -86,7 +101,7 @@ impl<W: Write> Sink<W> {
                 out.write_all("\u{feff}".as_bytes())?;
                 let names = fields
                     .iter()
-                    .map(|f| quoted(if f.is_empty() { "value" } else { f }));
+                    .map(|f| text_cell(if f.is_empty() { "value" } else { f }));
                 let names = keyed
                     .then(|| "(key)".to_owned())
                     .into_iter()
@@ -130,14 +145,14 @@ impl<W: Write> Sink<W> {
                 let record: Value = serde_json::from_str(raw).map_err(io::Error::other)?;
                 let mut row = Vec::with_capacity(fields.len() + 1);
                 if let Some(key) = key {
-                    row.push(quoted(
+                    row.push(text_cell(
                         &serde_json::from_str::<String>(key).map_err(io::Error::other)?,
                     ))
                 }
                 for field in fields {
                     row.push(match cell(&record, field) {
                         None | Some(Value::Null) => String::new(),
-                        Some(Value::String(s)) => quoted(s),
+                        Some(Value::String(s)) => text_cell(s),
                         Some(v) => quoted(&v.to_string()),
                     })
                 }
@@ -191,6 +206,28 @@ mod tests {
             serde_json::from_str::<Value>(&keyed).unwrap()["k1"]["s"],
             "é"
         );
+    }
+    #[test]
+    fn csv_text_never_runs_as_a_formula() {
+        for (text, cell) in [
+            ("=1+1", "'=1+1"),
+            ("  =HYPERLINK(\"x\")", "\"'  =HYPERLINK(\"\"x\"\")\""),
+            ("@SUM(A1)", "'@SUM(A1)"),
+            ("+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"),
+            ("-A1", "'-A1"),
+            ("\t=1", "'\t=1"),
+            ("-5.20", "-5.20"),
+            ("+1 (613) 555-0100", "+1 (613) 555-0100"),
+            ("a=b", "a=b"),
+        ] {
+            assert_eq!(text_cell(text), cell);
+        }
+        let csv = write(
+            Kind::Csv(vec!["=f".into(), "n".into()]),
+            true,
+            &[(Some("\"@k\""), r#"{"=f":"=x","n":-3}"#)],
+        );
+        assert_eq!(csv, "\u{feff}(key),'=f,n\r\n'@k,'=x,-3\r\n");
     }
     #[test]
     fn csv_quotes_and_leaves_gaps() {
