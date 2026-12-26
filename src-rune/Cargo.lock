@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "jsoninja-rune"
-version = "3.0.0-beta.1"
+version = "3.0.0-beta.2"
 dependencies = [
  "arboard",
  "base64",

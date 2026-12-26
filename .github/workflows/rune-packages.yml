@@ -3,7 +3,8 @@ name: Rune prerelease packages
 on:
   push:
     branches: [codex/rune-prototype]
-    paths: ['packaging/rune/unix.sh', '.github/workflows/rune-packages.yml']
+    # A version bump changes Cargo.toml, so each beta gets fresh Mac and Linux packages.
+    paths: ['src-rune/Cargo.toml', 'packaging/rune/unix.sh', '.github/workflows/rune-packages.yml']
   workflow_dispatch:
 
 permissions:

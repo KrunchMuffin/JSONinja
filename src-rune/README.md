@@ -1,6 +1,6 @@
 # JSONinja for Rune
 
-The 3.0.0-beta.1 candidate runs independently of the Tauri app. Its app ID, recent files, preferences and Windows registrations are separate. The shipping build remains on Tauri. Extract the Windows portable ZIP, then run `jsoninja-rune.exe`. It saves preferences under your user profile. Remove any optional file registrations in Settings before moving or deleting the executable. Local development builds are unsigned. Published Windows beta packages use the DAB Worx Inc. certificate.
+The 3.0.0-beta.2 candidate runs independently of the Tauri app. Its app ID, recent files, preferences and Windows registrations are separate. The shipping build remains on Tauri. Extract the Windows portable ZIP, then run `jsoninja-rune.exe`. It saves preferences under your user profile. Remove any optional file registrations in Settings before moving or deleting the executable. Local development builds are unsigned. Published Windows beta packages use the DAB Worx Inc. certificate.
 
 To build from source in PowerShell with Rustup and the MSVC build tools installed, run
 
