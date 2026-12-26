@@ -257,7 +257,22 @@ impl Document {
             }
             fields.new
         };
-        self.panel.columns = names.into_iter().map(|n| (n, true)).collect();
+        // Columns hidden in the table start out unticked.
+        let hidden = |name: &str| {
+            self.table.on
+                && self
+                    .table
+                    .columns
+                    .iter()
+                    .any(|c| c.name == name && !c.shown)
+        };
+        self.panel.columns = names
+            .into_iter()
+            .map(|n| {
+                let on = !hidden(&n);
+                (n, on)
+            })
+            .collect();
         self.panel.menu = Some(Menu::Columns)
     }
     pub(super) fn save_chosen(
@@ -332,7 +347,7 @@ impl State {
 }
 
 /// Lay out small buttons in lines that fit the narrowest window.
-fn chips(items: Vec<(usize, El)>) -> El {
+pub fn chips(items: Vec<(usize, El)>) -> El {
     let mut all = col().w_full().gap(5.);
     let mut line = row().gap(5.);
     let mut used = 0;
@@ -347,7 +362,7 @@ fn chips(items: Vec<(usize, El)>) -> El {
     }
     all.child(line)
 }
-fn chip(
+pub fn chip(
     p: Palette,
     key: String,
     name: &str,

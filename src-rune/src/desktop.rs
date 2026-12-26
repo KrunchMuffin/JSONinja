@@ -111,6 +111,11 @@ pub fn launch() {
         ("menu", |s| {
             s.menubar.set_open_menu(Some("app-bar-menu-File"))
         }),
+        ("table", |s| {
+            sample_filter(s);
+            s.active.show_table(true);
+            s.active.select(3)
+        }),
         ("filter", sample_filter),
         ("filter-csv", |s| {
             sample_filter(s);

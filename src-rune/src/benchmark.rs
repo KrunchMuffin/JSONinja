@@ -199,3 +199,47 @@ fn profile_filter() {
         std::fs::remove_file(out).unwrap();
     }
 }
+
+/// Time table frames while scrolling a mapped fixture across window shifts.
+#[test]
+#[ignore = "set JSONINJA_FILE to a generated fixture"]
+fn profile_table() {
+    let path = std::env::var_os("JSONINJA_FILE").unwrap();
+    let mut s = State::new();
+    s.load(Path::new(&path));
+    s.records.as_mut().unwrap().wait().unwrap();
+    let mut rt = Runtime::new(
+        s,
+        view,
+        (1180., 790.),
+        Env {
+            system_dark: true,
+            scale: 1.5,
+        },
+    );
+    rt.poll = Some(State::poll);
+    rt.frame(0.);
+    let (x, y) = rt.find("view-table").unwrap();
+    let start = Instant::now();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let open = start.elapsed().as_secs_f64() * 1000.;
+    assert!(rt.state.active.table.on);
+    let mut times = Vec::new();
+    for _ in 0..600 {
+        let start = Instant::now();
+        rt.wheel(600., 500., -240.);
+        rt.frame(1. / 60.);
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "table open {open} median {} p95 {} max {} reached {}",
+        times[300],
+        times[570],
+        times[599],
+        rt.state.records.as_ref().unwrap().start
+    );
+    assert!(rt.state.records.as_ref().unwrap().start > 0);
+}

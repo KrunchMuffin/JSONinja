@@ -31,7 +31,7 @@ fn c(s: &str) -> Color {
     hex(s).unwrap()
 }
 impl Palette {
-    fn new(p: &Preferences) -> Self {
+    pub fn new(p: &Preferences) -> Self {
         let base = match p.theme {
             1 => [
                 "#fafaf8", "#f0f1ed", "#ffffff", "#d6dcd9", "#242e30", "#586566", "#995000",
@@ -91,7 +91,7 @@ impl Palette {
 pub(super) fn label(s: impl Into<String>, size: f32, color: Color) -> El {
     text(s.into()).font(TextStyle::new(size, 510.)).color(color)
 }
-fn mono(p: &Preferences) -> TextStyle {
+pub(super) fn mono(p: &Preferences) -> TextStyle {
     let mut f = TextStyle::new(p.size as f32, 450.).mono();
     f.family = rune::Family::Named(FONTS[p.font]);
     f
@@ -384,6 +384,11 @@ fn tabs(s: &State, p: Palette) -> El {
             .on_press(State::new_tab),
     )
     .child(space())
+    .child(if s.editing || !s.panel.is_empty() {
+        el()
+    } else {
+        table::switch(s, p)
+    })
 }
 fn mode(s: &State, p: Palette, i: usize, title: &str) -> El {
     let active = s.scope.mode == i;
@@ -447,10 +452,12 @@ fn search_bar(s: &State, p: Palette) -> El {
             s.search()
         }))
     }
-    controls = controls
-        .child(space().grow(0.).w(3.))
-        .child(btn(p, "fold", "Collapse", |s| s.fold_all(true)))
-        .child(btn(p, "expand", "Expand", |s| s.fold_all(false)));
+    controls = controls.child(space().grow(0.).w(3.));
+    if !s.active.table.on {
+        controls = controls
+            .child(btn(p, "fold", "Collapse", |s| s.fold_all(true)))
+            .child(btn(p, "expand", "Expand", |s| s.fold_all(false)));
+    }
     if s.edit_range.is_none() {
         controls = controls.child(btn(
             p,
@@ -742,6 +749,12 @@ fn viewer(s: &State, p: Palette) -> El {
                 )
                 .child(btn(p, "go", "Go", |s| s.go())),
         );
+    }
+    if s.active.table.on {
+        if s.records.is_some() {
+            root = root.child(line(p))
+        }
+        return root.child(table::view(s, p));
     }
     let scroll = s.scroll.clone();
     let generation = s.generation;

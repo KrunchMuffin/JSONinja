@@ -6,6 +6,7 @@ mod filtering;
 mod formats;
 mod records;
 mod storage;
+mod table;
 mod ui;
 mod updates;
 mod workspace;
@@ -24,6 +25,8 @@ mod benchmark;
 mod filter_tests;
 #[cfg(test)]
 mod parity;
+#[cfg(test)]
+mod table_tests;
 
 use std::path::Path;
 use tree::Tree;
@@ -76,6 +79,7 @@ struct Document {
     previous: Option<(usize, f32)>,
     pending_last: bool,
     panel: filtering::Panel,
+    table: table::Table,
     /// The conditions in force, once complete.
     narrowed: Option<std::sync::Arc<filter::Filter>>,
 }
@@ -117,6 +121,7 @@ impl Document {
             previous: None,
             pending_last: false,
             panel: Default::default(),
+            table: Default::default(),
             narrowed: None,
         }
     }
@@ -149,7 +154,8 @@ impl Document {
                         to.folded = from.folded
                     }
                     t.scoped(&self.query, &self.scope);
-                    self.tree = t
+                    self.tree = t;
+                    self.sync_table()
                 }
                 Err(e) => self.error = Some(e),
             }
@@ -157,7 +163,7 @@ impl Document {
         true
     }
     fn poll_doc(&mut self, _: f64, tx: &mut rune::Tx) -> bool {
-        let changed = self.refresh();
+        let changed = self.refresh() | self.reveal(tx);
         let Some(r) = self.records.as_ref() else {
             return changed;
         };
@@ -213,12 +219,20 @@ impl Document {
         tree.filter("");
         let removed = self.tree.visible.partition_point(|i| *i < from);
         let inserted = tree.visible.partition_point(|i| *i < to);
-        let target = (y + (inserted as f32 - removed as f32) * 29.).max(0.);
+        // A table has one row for each record, however much the tree shows of it.
+        let moved = if self.table.on {
+            new as f32 - old as f32
+        } else {
+            inserted as f32 - removed as f32
+        };
+        let target = (y + moved * 29.).max(0.);
         self.records.as_mut().unwrap().start = next;
         self.previous = Some((generation, target));
         self.selected = None;
         self.tree = tree;
-        tx.scroll_to_instant(format!("scroll-{}", self.generation), 0., target);
+        self.sync_table();
+        let x = if self.table.on { self.sideways() } else { 0. };
+        tx.scroll_to_instant(self.scroll_key(), x, target);
         true
     }
     fn search(&mut self) {
@@ -260,6 +274,7 @@ impl Document {
         self.error = None;
         self.jump.replace_text("");
         self.generation += 1;
+        self.sync_table()
     }
     fn navigate(&mut self, target: impl FnOnce(&Records) -> usize) {
         self.pending_last = false;
@@ -274,6 +289,7 @@ impl Document {
                 self.error = None;
                 self.jump.replace_text("");
                 self.generation += 1;
+                self.sync_table()
             }
             Err(e) => self.error = Some(e),
         }

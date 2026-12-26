@@ -29,6 +29,15 @@ Select a row to copy its JSONPath or value. Click the chevron to fold a branch. 
 | Full screen | F11 |
 | Close panel or clear search | Escape |
 
+## Table view
+
+**Table** at the top right shows each record as a row and its top-level fields as columns. **Tree** goes back. Each tab remembers its own choice while it is open. The records are the same ones the filter uses, so Find, **Filter** and **Save matches** work in both views, and **Edit record** edits the selected row.
+
+- Record labels and column titles stay in place while you scroll. Drag the line beside a title to resize a column, or double-click it to fit the contents.
+- **Columns** shows and hides fields. Records with many fields start with 30 columns, and the list holds up to 500. Mapped files add columns as new fields come into view. Hidden columns start out unticked when you save CSV.
+- Nested values appear as a short preview. Double-click a value, or select it and choose **Show in tree**, to see all of it.
+- Records that are not objects use a `value` column at the end. Sorting is not available.
+
 ## Filtering records
 
 **Filter** (Ctrl/Cmd + Shift + F) shows only the records that match your conditions. Pick a field, a comparison and a value, and choose whether **all** or **any** conditions must match. Select a value in the tree and choose **Filter by this** to fill in a condition. Find then searches only the filtered records, and each record keeps its original position.
@@ -117,3 +126,7 @@ Beta 1 already indexed plain arrays, so differences in that row are within run-t
 | Region and active | 11,111 | 0.02 s | 0.40 s | 0.44 s |
 | Active is false | 500,000 | 0.02 s | 0.91 s | 0.82 s |
 | ID less than 1,000 | 1,000 | under 0.01 s | 1.11 s | 0.99 s |
+
+### Table timings
+
+`benchmark::profile_table` opens the table on a generated fixture and scrolls 600 steps of eight rows. On the same PC with one million records, three runs opened the table in 21–29 ms. A step took 4.4–4.6 ms at the median, 18 ms at the 95th percentile and 33 ms at most.

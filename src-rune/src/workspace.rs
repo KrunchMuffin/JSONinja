@@ -152,6 +152,7 @@ impl Document {
                 if self.panel.build().is_some() {
                     self.search()
                 }
+                self.sync_table()
             }
             Err(e) => {
                 self.editing = true;
@@ -411,13 +412,7 @@ impl Document {
         };
         let id = self.tree.hits[self.hit];
         self.selected = Some(id);
-        let row = self.tree.visible.binary_search(&id).unwrap_or_default();
-        tx.scroll_to_instant(
-            format!("scroll-{}", self.generation),
-            0.,
-            (row.saturating_sub(3) * 29) as f32,
-        );
-        tx.scroll_into_view(format!("node-{id}"));
+        self.scroll_to_node(id, tx)
     }
     pub(super) fn write(&mut self, target: &Path, utf8: bool) -> Result<(), String> {
         if let Some(r) = &self.records {
@@ -435,10 +430,12 @@ impl Document {
             let mut d = Document::from_file(target, None)?;
             d.id = self.id;
             d.panel = std::mem::take(&mut self.panel);
+            d.table = std::mem::take(&mut self.table);
             *self = d;
             if self.panel.build().is_some() {
                 self.search()
             }
+            self.sync_table()
         } else {
             let mut c = self.codec;
             if utf8 {
