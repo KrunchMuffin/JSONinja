@@ -7,8 +7,12 @@ SetCompressor /SOLID lzma
 Name "${APP}"
 InstallDir "$LOCALAPPDATA\Programs\JSONinja Rune"
 OutFile "${OUTPUT}"
-Icon "..\..\src-tauri\icons\icon.ico"
-UninstallIcon "..\..\src-tauri\icons\icon.ico"
+ManifestDPIAware true
+; Artwork comes from artwork.py. MUI ignores the plain Icon commands.
+!define MUI_ICON "..\..\src-tauri\icons\icon.ico"
+!define MUI_UNICON "..\..\src-tauri\icons\icon.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "installer-side.bmp"
+BrandingText "DAB Worx Inc."
 VIProductVersion "3.0.0.2"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "CompanyName" "DAB Worx Inc."
