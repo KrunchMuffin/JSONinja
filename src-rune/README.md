@@ -25,8 +25,20 @@ Select a row to copy its JSONPath or value. Click the chevron to fold a branch. 
 | Next or previous match | F3 or Shift + F3, Enter or Shift + Enter in Find |
 | Expand or collapse | Ctrl/Cmd + E, Shift + Ctrl/Cmd + E |
 | Settings | Ctrl/Cmd + comma |
+| Filter records | Shift + Ctrl/Cmd + F |
 | Full screen | F11 |
 | Close panel or clear search | Escape |
+
+## Filtering records
+
+**Filter** (Ctrl/Cmd + Shift + F) shows only the records that match your conditions. Pick a field, a comparison and a value, and choose whether **all** or **any** conditions must match. Select a value in the tree and choose **Filter by this** to fill in a condition. Find then searches only the filtered records, and each record keeps its original position.
+
+- Records are the lines of a JSON Lines file, the items of an array or the members of an object. In a fully loaded object, the longest list inside it is used when it has more items than the object has members. The panel names that list.
+- Write nested fields with dots, such as `address.city`. A list along the way matches when any item does, except that **is not** needs every item to differ.
+- A value is read as JSON when it is a number, `true`, `false` or `null`, and as text otherwise. Use quotes for text such as `"5"`. The panel shows how a value is read. Numbers compare exactly at any length. Text compares by character order in **greater than** and **less than**, which suits ISO dates. **Contains** ignores case.
+- Apart from **is missing**, comparisons only match records that have the field. Unreadable lines never match.
+
+**Save matches** writes what the filter and search leave to a new file. JSON and JSON Lines keep each value as written, apart from JSONC and JSON5 sources and line breaks inside a JSON Lines record. Members of one object keep their names. CSV writes the fields you choose, with nested values as JSON text, a `(key)` column for object members and a byte order mark so Excel reads it as UTF-8. The column list covers every match, up to 500 fields.
 
 ## Tauri feature checklist
 
@@ -57,7 +69,7 @@ The first window opens while a worker scans the file. The count grows during ind
 
 Scrolling near an edge shifts half the decoded window and retains overlapping folds. **First**, **Previous** and **Next** move directly. The scrollbar, gutter and fold controls refer to the current window. Set `JSONINJA_WINDOW_RECORDS` to change the default of 256 records (32–1,024). This bounds record count. Decoded bytes depend on record complexity.
 
-**Find** runs a separate scan and displays matches after it finishes. Navigation then uses matching record positions. **Clear** cancels search and returns to the first window. A later structural error can appear after the first rows are visible. When indexing finds a structural error in a file of up to 128 MiB, the whole source opens in the editor for repair. Larger files show the error and keep the rows already read. Some errors appear only when decoding a record.
+**Find** and **Filter** run a separate scan and fill the first page as matches arrive. Navigation then uses matching record positions. **Clear** cancels search and returns to the first window. A later structural error can appear after the first rows are visible. When indexing finds a structural error in a file of up to 128 MiB, the whole source opens in the editor for repair. Larger files show the error and keep the rows already read. Some errors appear only when decoding a record.
 
 Other documents still use a full tree. That includes files with too few records to fill a window and objects whose first window contains a record over the read limit. Very large individual records can require substantial memory. Select a record in a mapped file and choose **Edit record**. For an object member this edits the value and leaves the key alone. Saving streams the original bytes around the replacement to a new file, then opens that copy. The mapped original stays unchanged. In the tree, **Format** and **Minify** export the entire mapped document in the background. JSON Lines keeps one record per physical line. Statistics apply to the decoded window. JSONC and JSON5 still use full-document parsing.
 
@@ -95,3 +107,13 @@ For the 10.22 GB test use `74000000` in both the generator and file path. The ge
 | Wrapped array | 6.30 s | 0.036 s | 0.76 s | 0.45 s | 1,438 MiB | 35 MiB |
 
 Beta 1 already indexed plain arrays, so differences in that row are within run-to-run variation.
+
+### Filter timings
+
+`benchmark::profile_filter` times three filters on a generated fixture. On the same PC, the medians of six runs over one million records (three each on the array and wrapped array fixtures) were:
+
+| Filter | Matches | First matches | Full scan | Save as JSON |
+| --- | --- | --- | --- | --- |
+| Region and active | 11,111 | 0.02 s | 0.40 s | 0.44 s |
+| Active is false | 500,000 | 0.02 s | 0.91 s | 0.82 s |
+| ID less than 1,000 | 1,000 | under 0.01 s | 1.11 s | 0.99 s |

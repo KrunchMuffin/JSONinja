@@ -126,7 +126,8 @@ impl Document {
     }
     /// A mapped file with a structural error can only be repaired as source text.
     pub fn repair_mapped(&mut self) -> bool {
-        if self.editing || !self.query.is_empty() || self.bytes > WHOLE {
+        let narrowed = self.records.as_ref().is_some_and(Records::narrowed);
+        if self.editing || narrowed || self.bytes > WHOLE {
             return false;
         }
         let Some(path) = self.path.clone() else {
@@ -146,7 +147,11 @@ impl Document {
                 self.warning = p.warning;
                 self.format = p.format;
                 self.tree = p.tree;
-                self.editing = false
+                self.editing = false;
+                self.narrowed = None;
+                if self.panel.build().is_some() {
+                    self.search()
+                }
             }
             Err(e) => {
                 self.editing = true;
@@ -170,7 +175,7 @@ impl Document {
             self.notice = if r.busy() {
                 "Checking structure in the background…".into()
             } else {
-                format!("Structure checked · {} records indexed", r.count())
+                format!("Structure checked · {} records indexed", r.total())
             };
             return;
         }
@@ -332,7 +337,9 @@ impl Document {
             self.hit = hit
         }
         self.selected = Some(id);
-        self.notice.clear()
+        self.notice.clear();
+        let lines = self.format == Format::Lines;
+        self.tree.ensure_group(lines)
     }
     pub fn find_source(&mut self, reverse: bool, tx: &mut rune::Tx) {
         let needle = &self.source_find.text;
@@ -427,7 +434,11 @@ impl Document {
             }
             let mut d = Document::from_file(target, None)?;
             d.id = self.id;
+            d.panel = std::mem::take(&mut self.panel);
             *self = d;
+            if self.panel.build().is_some() {
+                self.search()
+            }
         } else {
             let mut c = self.codec;
             if utf8 {

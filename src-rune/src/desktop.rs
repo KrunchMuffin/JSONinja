@@ -12,6 +12,12 @@ fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('w') => s.close(s.id),
         Key::Command('e') => s.fold_all(ev.mods.shift),
         Key::Command(',') => s.toggle("Settings"),
+        Key::Command('f') if ev.mods.shift => {
+            s.panel = "";
+            if !s.editing {
+                s.active.toggle_filter()
+            }
+        }
         Key::Command('f') => {
             s.panel = "";
             let id = if s.editing { "source-find" } else { "query" };
@@ -23,6 +29,8 @@ fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape => {
             if !s.panel.is_empty() {
                 s.panel = ""
+            } else if s.active.panel.menu.is_some() {
+                s.active.panel.menu = None
             } else if !s.query.is_empty() {
                 s.field.replace_text("");
                 s.search()
@@ -58,6 +66,13 @@ fn init() -> State {
         s.load(Path::new(&p))
     }
     s
+}
+fn sample_filter(s: &mut State) {
+    s.fill(
+        r#"[{"id":1,"region":"sector-12","active":false,"at":{"city":"Kanata"}},{"id":2,"region":"sector-07","active":true},{"id":3,"region":"sector-12","active":true}]"#.into(),
+        Codec::default(),
+    );
+    s.active.filter_by(3)
 }
 pub fn launch() {
     #[cfg(windows)]
@@ -95,6 +110,16 @@ pub fn launch() {
         #[cfg(not(target_os = "macos"))]
         ("menu", |s| {
             s.menubar.set_open_menu(Some("app-bar-menu-File"))
+        }),
+        ("filter", sample_filter),
+        ("filter-csv", |s| {
+            sample_filter(s);
+            s.active.choose_columns()
+        }),
+        ("filter-compare", |s| {
+            sample_filter(s);
+            s.active.select(3);
+            s.active.toggle_menu(filtering::Menu::Op(0))
         }),
         ("light", |s| s.prefs.theme = 1),
         ("tabs", |s| {
@@ -246,6 +271,16 @@ pub fn menu_items(state: Option<&State>) -> Vec<MenuItem<State>> {
     editor_item!("Paste", 'v');
     editor_item!("Select all", 'a');
     items.push(MenuItem::new("Paste JSON", |s: &mut State, _| s.paste()).menu("Edit"));
+    items.push(
+        MenuItem::new("Filter records", |s: &mut State, _| {
+            s.panel = "";
+            if !s.editing {
+                s.active.toggle_filter()
+            }
+        })
+        .menu("Edit")
+        .key_equivalent("mod+shift+f".parse().unwrap()),
+    );
     items.push(
         MenuItem::new("Collapse all", |s: &mut State, _| s.fold_all(true))
             .menu("View")

@@ -16,16 +16,16 @@ const TOKENS: [&str; 8] = [
     "Keys", "Strings", "Numbers", "Booleans", "Null", "Brackets", "Objects", "Arrays",
 ];
 #[derive(Clone, Copy)]
-struct Palette {
-    bg: Color,
-    bar: Color,
-    well: Color,
-    line: Color,
-    ink: Color,
-    dim: Color,
-    accent: Color,
-    active: Color,
-    code: [Color; 8],
+pub(super) struct Palette {
+    pub bg: Color,
+    pub bar: Color,
+    pub well: Color,
+    pub line: Color,
+    pub ink: Color,
+    pub dim: Color,
+    pub accent: Color,
+    pub active: Color,
+    pub code: [Color; 8],
 }
 fn c(s: &str) -> Color {
     hex(s).unwrap()
@@ -88,7 +88,7 @@ impl Palette {
         }
     }
 }
-fn label(s: impl Into<String>, size: f32, color: Color) -> El {
+pub(super) fn label(s: impl Into<String>, size: f32, color: Color) -> El {
     text(s.into()).font(TextStyle::new(size, 510.)).color(color)
 }
 fn mono(p: &Preferences) -> TextStyle {
@@ -96,13 +96,13 @@ fn mono(p: &Preferences) -> TextStyle {
     f.family = rune::Family::Named(FONTS[p.font]);
     f
 }
-fn space() -> El {
+pub(super) fn space() -> El {
     el().grow(1.)
 }
 fn line(p: Palette) -> El {
     el().h(1.).w_full().fill(p.line)
 }
-fn glyph(name: &str, t: Color) -> El {
+pub(super) fn glyph(name: &str, t: Color) -> El {
     let path = match name {
         "open" => "M2 17V4H9L11 7H21V10 M2 18L5 10H23L20 19H2Z",
         "paste" => "M8 6H4V21H20V6H16 M8 3H16V8H8Z M8 12H16 M8 16H14",
@@ -130,7 +130,7 @@ fn glyph(name: &str, t: Color) -> El {
     )
     .size(16., 16.)
 }
-fn btn(
+pub(super) fn btn(
     p: Palette,
     key: impl Into<String>,
     name: impl Into<String>,
@@ -182,9 +182,14 @@ fn action(
         .child(label(hint, 11., p.dim))
         .on_press(f)
 }
-fn input(p: Palette, edit: &TextEdit, key: &'static str, placeholder: &'static str) -> El {
+pub(super) fn input(
+    p: Palette,
+    edit: &TextEdit,
+    key: impl Into<String>,
+    placeholder: &'static str,
+) -> El {
     text_input(edit, TextStyle::new(13., 450.))
-        .key(key)
+        .key(key.into())
         .label(placeholder)
         .color(p.ink)
         .placeholder(placeholder, p.dim)
@@ -434,10 +439,15 @@ fn search_bar(s: &State, p: Palette) -> El {
                 .child(mode(s, p, 2, "Values")),
         )
         .child(btn(p, "find", "Find", |s| s.search()))
-        .child(btn(p, "clear", "Clear", |s| {
+        .child(filtering::button(s, p));
+    // The smallest window needs the room when there is nothing to clear.
+    if !s.field.text.is_empty() || !s.query.is_empty() {
+        controls = controls.child(btn(p, "clear", "Clear", |s| {
             s.field.replace_text("");
             s.search()
         }))
+    }
+    controls = controls
         .child(space().grow(0.).w(3.))
         .child(btn(p, "fold", "Collapse", |s| s.fold_all(true)))
         .child(btn(p, "expand", "Expand", |s| s.fold_all(false)));
@@ -498,7 +508,11 @@ fn search_bar(s: &State, p: Palette) -> El {
         }
         bar = bar.child(second)
     }
-    bar
+    let mut all = col().key("search-bar").w_full().child(bar.key("search"));
+    if s.active.panel.open {
+        all = all.child(filtering::view(s, p).key("filter-panel"))
+    }
+    all
 }
 fn tree_row(s: &State, i: usize) -> El {
     let p = Palette::new(&s.prefs);
@@ -640,6 +654,11 @@ fn tree_row(s: &State, i: usize) -> El {
     }
     r = r.child(data.on_press(move |s: &mut State| s.select(id)));
     if current {
+        if d.can_filter_by(id) {
+            r = r.child(btn(p, "filter-by", "Filter by this", move |s| {
+                s.active.filter_by(id)
+            }))
+        }
         r = r.child(btn(p, "copy-path", "Copy path", State::copy_path));
         // Only part of a mapped container is loaded, so its value cannot be copied whole.
         if !n.partial {
@@ -660,10 +679,14 @@ fn viewer(s: &State, p: Palette) -> El {
         .child(line(p));
     if let Some(r) = &s.records
         && r.count() > 0
-        && (s.query.is_empty() || !r.busy())
+        && (!r.narrowed() || !r.busy() || !s.tree.records.is_empty())
     {
         let range = if r.busy() {
-            format!("{} indexed", r.count())
+            format!(
+                "{} {}",
+                r.count(),
+                if r.narrowed() { "so far" } else { "indexed" }
+            )
         } else {
             format!(
                 "{}–{} of {}",
@@ -683,11 +706,7 @@ fn viewer(s: &State, p: Palette) -> El {
                     label(
                         format!(
                             "{} {range}",
-                            if s.query.is_empty() {
-                                "Records"
-                            } else {
-                                "Matches"
-                            }
+                            if !r.narrowed() { "Records" } else { "Matches" }
                         ),
                         13.,
                         p.code[1],
@@ -755,7 +774,7 @@ fn viewer(s: &State, p: Palette) -> El {
                     if s.records.as_ref().is_some_and(Records::busy) {
                         "Searching…"
                     } else {
-                        "No matches. Try a different key or value."
+                        "No matches. Try a different search or filter."
                     },
                     14.,
                     p.dim,
@@ -1166,7 +1185,7 @@ fn status(s: &State, p: Palette) -> El {
         bar = bar.child(label("Indexing before jump…", 12., p.accent))
     } else if s.records.as_ref().is_some_and(Records::busy) {
         bar = bar.child(label(
-            if s.query.is_empty() {
+            if !s.records.as_ref().is_some_and(Records::narrowed) {
                 "Indexing…"
             } else {
                 "Searching…"

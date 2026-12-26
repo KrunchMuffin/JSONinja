@@ -1,5 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod desktop;
+mod export;
+mod filter;
+mod filtering;
 mod formats;
 mod records;
 mod storage;
@@ -17,6 +20,8 @@ mod tree;
 use records::Records;
 #[cfg(test)]
 mod benchmark;
+#[cfg(test)]
+mod filter_tests;
 #[cfg(test)]
 mod parity;
 
@@ -70,6 +75,9 @@ struct Document {
     scroll: ScrollSample,
     previous: Option<(usize, f32)>,
     pending_last: bool,
+    panel: filtering::Panel,
+    /// The conditions in force, once complete.
+    narrowed: Option<std::sync::Arc<filter::Filter>>,
 }
 impl Document {
     fn new() -> Self {
@@ -108,6 +116,8 @@ impl Document {
             scroll: Default::default(),
             previous: None,
             pending_last: false,
+            panel: Default::default(),
+            narrowed: None,
         }
     }
     fn refresh(&mut self) -> bool {
@@ -131,11 +141,15 @@ impl Document {
             }
         } else if self.pending_last && !r.busy() {
             self.navigate(|r| r.count().saturating_sub(1));
-        } else if !self.query.is_empty() && !r.busy() {
+        } else if r.narrowed() && r.start == 0 && self.tree.records.len() < r.limit.min(r.count()) {
+            // Fill the first page as matches arrive, keeping folds already set.
             match r.page(0, &self.query) {
-                Ok(t) => {
-                    self.tree = t;
-                    self.generation += 1
+                Ok(mut t) => {
+                    for (from, to) in self.tree.nodes.iter().zip(&mut t.nodes) {
+                        to.folded = from.folded
+                    }
+                    t.scoped(&self.query, &self.scope);
+                    self.tree = t
                 }
                 Err(e) => self.error = Some(e),
             }
@@ -223,8 +237,11 @@ impl Document {
             vec![]
         };
         let query = self.field.text.trim().to_owned();
+        let filter = self.panel.build();
         if let Some(r) = &mut self.records {
             r.scope = self.scope.clone();
+            r.filter = filter.clone();
+            self.narrowed = filter;
             match r.search(&query) {
                 Ok(tree) => self.tree = tree,
                 Err(e) => {
@@ -233,9 +250,13 @@ impl Document {
                 }
             }
         } else {
+            self.restrict(filter);
             self.tree.scoped(&query, &self.scope)
         }
         self.query = query;
+        if self.records.is_none() {
+            self.count_shown()
+        }
         self.error = None;
         self.jump.replace_text("");
         self.generation += 1;

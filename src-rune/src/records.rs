@@ -1,3 +1,5 @@
+use crate::export::{Fields, Kind, Sink};
+use crate::filter::Filter;
 use crate::source::{Cursor, Position, Record, Shape, Source};
 use crate::tree::{Scope, Tree};
 use std::{
@@ -11,8 +13,30 @@ use std::{
 pub const PAGE: usize = 256;
 const STEP: usize = 1000;
 
+/// What a scan looks for. The default accepts every record.
+#[derive(Clone, Default)]
+struct Want {
+    q: String,
+    scope: Scope,
+    filter: Option<Arc<Filter>>,
+}
+impl Want {
+    fn everything(&self) -> bool {
+        self.q.is_empty() && self.filter.is_none()
+    }
+    fn accepts(&self, shape: Shape, r: &Record) -> Result<bool, String> {
+        if let Some(f) = &self.filter
+            && !f.accepts(r.raw)
+        {
+            return Ok(false);
+        }
+        matches(shape, r, &self.q, &self.scope)
+    }
+}
 #[derive(Default)]
 struct Index {
+    fields: Vec<String>,
+    keyed: bool,
     points: Vec<(usize, Position)>,
     count: usize,
     bad: usize,
@@ -22,6 +46,8 @@ struct Index {
 }
 #[derive(Default)]
 struct Batch {
+    fields: Vec<String>,
+    keyed: bool,
     points: Vec<(usize, Position)>,
     count: usize,
     bad: usize,
@@ -82,7 +108,7 @@ fn matches(shape: Shape, r: &Record, q: &str, scope: &Scope) -> Result<bool, Str
     Ok(t.hits.last().is_some_and(|id| *id >= introduced))
 }
 impl Index {
-    fn scan(source: Arc<Source>, start: Position, q: String, scope: Scope) -> Self {
+    fn scan(source: Arc<Source>, start: Position, want: Want) -> Self {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let start_time = Instant::now();
@@ -92,6 +118,13 @@ impl Index {
             let mut count = 0;
             let mut bad = 0;
             let mut next = 0;
+            let all = want.everything();
+            // A page of scattered matches should not reread long stretches between them.
+            let gap = if all { 1 << 20 } else { 1 << 16 };
+            let mut fields = Fields::default();
+            // The object that holds every match so far, if there is just one.
+            let mut owner = None;
+            let mut keyed = true;
             let result = (|| -> Result<(), String> {
                 while let Some(r) = cursor.next()? {
                     if source.shape == Shape::Lines
@@ -99,13 +132,18 @@ impl Index {
                     {
                         bad += 1
                     }
-                    let hit = matches(source.shape, &r, &q, &scope)?;
+                    let hit = want.accepts(source.shape, &r)?;
+                    if hit && !all {
+                        fields.add(r.raw);
+                        let at = r.pos.outer.as_ref().map(|o| o.at);
+                        keyed &= r.key.is_some() && *owner.get_or_insert(at) == at;
+                    }
                     let record = r.pos.record;
                     if hit {
                         let at = cursor.checkpoint.offset;
-                        if (count == 0 && !q.is_empty())
+                        if (count == 0 && !all)
                             || (count > 0
-                                && (count % STEP == 0 || at - prev >= 1 << 20 || cursor.entered))
+                                && (count % STEP == 0 || at - prev >= gap || cursor.entered))
                         {
                             prev = at;
                             batch.points.push((count, cursor.checkpoint.clone()));
@@ -117,6 +155,7 @@ impl Index {
                         next = record + 16384;
                         batch.bad = bad;
                         batch.count = count;
+                        batch.fields = std::mem::take(&mut fields.new);
                         if tx.send(std::mem::take(&mut batch)).is_err() {
                             return Ok(());
                         }
@@ -128,6 +167,8 @@ impl Index {
             batch.elapsed = start_time.elapsed().as_secs_f64();
             batch.bad = bad;
             batch.count = count;
+            batch.fields = fields.new;
+            batch.keyed = keyed && count > 0;
             let _ = tx.send(batch);
         });
         Self {
@@ -147,6 +188,8 @@ impl Index {
                     self.bad = b.bad;
                     self.count = self.count.max(b.count);
                     self.points.extend(b.points);
+                    self.fields.extend(b.fields);
+                    self.keyed = b.keyed;
                     if let Some(result) = b.finished {
                         self.elapsed = b.elapsed;
                         self.error = result.err();
@@ -167,6 +210,7 @@ impl Index {
 }
 pub struct Records {
     pub scope: Scope,
+    pub filter: Option<Arc<Filter>>,
     #[cfg(test)]
     _dir: Option<tempfile::TempDir>,
     source: Arc<Source>,
@@ -214,8 +258,7 @@ impl Records {
                 start.get_or_insert_with(|| c.checkpoint.clone());
             }
             tree.filter("");
-            let mut index =
-                Index::scan(file.clone(), first.clone(), String::new(), Scope::default());
+            let mut index = Index::scan(file.clone(), first.clone(), Want::default());
             index.count = limit;
             // The first window is navigable even before the worker gets CPU time.
             index
@@ -227,6 +270,7 @@ impl Records {
                     #[cfg(test)]
                     _dir: None,
                     scope: Scope::default(),
+                    filter: None,
                     source: file,
                     first,
                     index,
@@ -244,6 +288,23 @@ impl Records {
     }
     fn active(&self) -> &Index {
         self.hits.as_ref().unwrap_or(&self.index)
+    }
+    fn want(&self, q: &str) -> Want {
+        Want {
+            q: q.to_lowercase(),
+            scope: self.scope.clone(),
+            filter: self.filter.clone(),
+        }
+    }
+    /// Whether a search or filter narrows the records.
+    pub fn narrowed(&self) -> bool {
+        self.hits.is_some()
+    }
+    pub fn total(&self) -> usize {
+        self.index.count
+    }
+    pub fn fields(&self) -> &[String] {
+        &self.active().fields
     }
     pub fn count(&self) -> usize {
         self.active().count
@@ -268,7 +329,7 @@ impl Records {
     pub fn page(&self, start: usize, q: &str) -> Result<Tree, String> {
         let mut t = Tree::default();
         let index = self.active();
-        let needle = q.to_lowercase();
+        let want = self.want(q);
         let end = (start + self.limit).min(index.count);
         if start >= end {
             return Ok(t);
@@ -286,12 +347,15 @@ impl Records {
             let Some(r) = c.next()? else {
                 return Err("File ended before the indexed position".into());
             };
-            if matches(self.source.shape, &r, &needle, &self.scope)? {
+            if want.accepts(self.source.shape, &r)? {
                 if ordinal >= start {
                     append(&mut t, self.source.shape, &r)?
                 }
                 ordinal += 1;
             }
+        }
+        if let Some(f) = &self.filter {
+            t.mark_records(f)
         }
         t.scoped(q, &self.scope);
         Ok(t)
@@ -308,9 +372,9 @@ impl Records {
         let &(mut at, ref pos) =
             &index.points[index.points.partition_point(|(i, _)| *i <= ordinal) - 1];
         let mut c = Cursor::new(self.source.clone(), pos.clone());
-        let needle = q.to_lowercase();
+        let want = self.want(q);
         while let Some(r) = c.next()? {
-            if matches(self.source.shape, &r, &needle, &self.scope)? {
+            if want.accepts(self.source.shape, &r)? {
                 if at == ordinal {
                     let start = r.pos.offset;
                     return Ok((start..start + r.raw.len() as u64, r.raw.into()));
@@ -409,17 +473,41 @@ impl Records {
         });
         receive
     }
+    /// Write the records left by the current search and filter.
+    pub fn save(
+        &self,
+        path: std::path::PathBuf,
+        kind: Kind,
+        q: &str,
+    ) -> Receiver<Result<(), String>> {
+        let (send, receive) = mpsc::channel();
+        let file = self.source.clone();
+        let first = self.first.clone();
+        let want = self.want(q);
+        let keyed = self.active().keyed;
+        std::thread::spawn(move || {
+            let job = crate::storage::atomic(&path, |out| {
+                let mut sink = Sink::new(std::io::BufWriter::new(out), kind, keyed)?;
+                let shape = file.shape;
+                let mut cursor = Cursor::new(file, first);
+                while let Some(r) = cursor.next().map_err(std::io::Error::other)? {
+                    if want.accepts(shape, &r).map_err(std::io::Error::other)? {
+                        sink.add(r.key, r.raw)?
+                    }
+                }
+                sink.finish()
+            });
+            let _ = send.send(job.map_err(|e| e.to_string()));
+        });
+        receive
+    }
     pub fn search(&mut self, q: &str) -> Result<Tree, String> {
         self.start = 0;
-        self.hits = if q.is_empty() {
+        let want = self.want(q);
+        self.hits = if want.everything() {
             None
         } else {
-            Some(Index::scan(
-                self.source.clone(),
-                self.first.clone(),
-                q.to_lowercase(),
-                self.scope.clone(),
-            ))
+            Some(Index::scan(self.source.clone(), self.first.clone(), want))
         };
         self.page(0, q)
     }

@@ -142,3 +142,60 @@ fn profile_open() {
         search.elapsed().as_secs_f64()
     );
 }
+
+/// Time filters over a generated fixture: rare text, common text, and a number range.
+#[test]
+#[ignore = "set JSONINJA_FILE to a generated fixture"]
+fn profile_filter() {
+    use crate::filter::Op;
+    let path = std::env::var_os("JSONINJA_FILE").unwrap();
+    let mut s = State::new();
+    s.load(Path::new(&path));
+    s.records.as_mut().unwrap().wait().unwrap();
+    let total = s.records.as_ref().unwrap().total();
+    for (name, rows) in [
+        (
+            "two",
+            vec![("region", Op::Is, "sector-12"), ("active", Op::Is, "true")],
+        ),
+        ("half", vec![("active", Op::Is, "false")]),
+        ("range", vec![("id", Op::Less, "1000")]),
+    ] {
+        s.active.panel.rows = rows
+            .into_iter()
+            .map(|(field, op, value)| {
+                let mut row = filtering::Row::blank_row();
+                row.field.replace_text(field);
+                row.op = op;
+                row.value.replace_text(value);
+                row
+            })
+            .collect();
+        let start = Instant::now();
+        let mut first = None;
+        s.search();
+        while s.records.as_ref().unwrap().busy() {
+            s.active.refresh();
+            if first.is_none() && !s.tree.records.is_empty() {
+                first = Some(start.elapsed().as_secs_f64())
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let scan = start.elapsed().as_secs_f64();
+        let count = s.records.as_ref().unwrap().count();
+        let out = Path::new(&path).with_extension("matches");
+        let start = Instant::now();
+        s.active
+            .save_chosen(out.clone(), crate::export::Kind::Json)
+            .recv()
+            .unwrap()
+            .unwrap();
+        let bytes = out.metadata().unwrap().len();
+        println!(
+            "filter {name} {count}/{total} first {:?} all {scan} save {} bytes {bytes}",
+            first,
+            start.elapsed().as_secs_f64()
+        );
+        std::fs::remove_file(out).unwrap();
+    }
+}
