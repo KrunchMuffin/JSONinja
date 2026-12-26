@@ -32,6 +32,8 @@ foreach ($target in $platforms.Keys) {
 }
 $feed | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$dir/rune-latest.json" -Encoding utf8NoBOM
 $manifest = @($files) + @($files | ForEach-Object { "$_.sig" }) + 'rune-latest.json'
-$manifest | Sort-Object | ForEach-Object {
+$lines = $manifest | Sort-Object | ForEach-Object {
     "$((Get-FileHash -LiteralPath "$dir/$_").Hash.ToLowerInvariant())  $_"
-} | Set-Content -LiteralPath "$dir/SHA256SUMS" -Encoding ascii
+}
+# sha256sum on Mac and Linux rejects Windows line endings.
+"$($lines -join "`n")`n" | Set-Content -LiteralPath "$dir/SHA256SUMS" -Encoding ascii -NoNewline
