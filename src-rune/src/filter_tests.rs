@@ -289,3 +289,26 @@ fn panel_builds_a_filter_from_clicks() {
     click(&mut rt, "filter");
     assert!(rt.find("filter-add").is_none());
 }
+
+#[test]
+fn closing_releases_mapped_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = State::new();
+    for name in ["a.json", "b.json"] {
+        let path = dir.path().join(name);
+        fs::write(&path, format!("[{}1]", "1,".repeat(1 << 20))).unwrap();
+        s.load(&path);
+        s.search();
+    }
+    assert!(s.allow_exit());
+    s.release_files();
+    for name in ["a.json", "b.json"] {
+        // Workers notice the closed channel at their next batch.
+        let path = dir.path().join(name);
+        let start = std::time::Instant::now();
+        while fs::write(&path, "[]").is_err() {
+            assert!(start.elapsed().as_secs() < 20, "{name} stayed locked");
+            std::thread::sleep(std::time::Duration::from_millis(20))
+        }
+    }
+}

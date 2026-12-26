@@ -707,6 +707,14 @@ impl State {
         self.exporting = Some(r.export(path, pretty));
         self.error = None;
     }
+    /// Close mapped files before the process ends. Windows can take minutes to finish a process
+    /// whose file window touched an unreachable network drive, and would keep them locked.
+    pub fn release_files(&mut self) {
+        self.active.records = None;
+        for d in &mut self.tabs {
+            d.records = None
+        }
+    }
     pub fn allow_exit(&mut self) -> bool {
         if self.installing {
             return true;

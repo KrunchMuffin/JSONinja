@@ -149,6 +149,7 @@ pub fn launch() {
         })
         .on_close_request(|s, _| {
             if s.allow_exit() {
+                s.release_files();
                 CloseResponse::Close
             } else {
                 CloseResponse::Defer
@@ -156,6 +157,7 @@ pub fn launch() {
         })
         .on_quit_request(|s, _| {
             if s.allow_exit() {
+                s.release_files();
                 QuitResponse::Quit
             } else {
                 QuitResponse::Defer
