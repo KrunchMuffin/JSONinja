@@ -84,6 +84,12 @@ fn spelled(json: &str) -> String {
     }
 }
 impl Document {
+    /// Search again only when the conditions in force change, so an unfinished row costs nothing.
+    fn apply(&mut self) {
+        if self.panel.build() != self.narrowed {
+            self.search()
+        }
+    }
     fn lines(&self) -> bool {
         self.format == Format::Lines
     }
@@ -140,7 +146,7 @@ impl Document {
     pub fn clear_filter(&mut self) {
         self.panel.rows = vec![Row::new("", Op::Is, "")];
         self.panel.menu = None;
-        self.search()
+        self.apply()
     }
     fn remove_condition(&mut self, i: usize) {
         if i < self.panel.rows.len() {
@@ -150,7 +156,7 @@ impl Document {
             self.panel.rows.push(Row::new("", Op::Is, ""))
         }
         self.panel.menu = None;
-        self.search()
+        self.apply()
     }
     /// Add a condition that matches the value in a row of the tree.
     pub fn filter_by(&mut self, id: usize) {
@@ -169,7 +175,7 @@ impl Document {
         self.panel.rows.push(row);
         self.panel.open = true;
         self.panel.menu = None;
-        self.search()
+        self.apply()
     }
     pub fn can_filter_by(&self, id: usize) -> bool {
         let n = &self.tree.nodes[id];
@@ -286,6 +292,11 @@ impl Document {
     }
 }
 impl State {
+    fn filter_soon(&mut self) {
+        if self.active.panel.build() != self.narrowed {
+            self.find_soon()
+        }
+    }
     fn save_matches(&mut self, kind: Kind) {
         self.active.panel.menu = None;
         if self.exporting.is_some() {
@@ -298,12 +309,14 @@ impl State {
             .to_string_lossy()
             .into_owned();
         let extension = kind.extension();
-        let Some(path) = rfd::FileDialog::new()
+        let mut dialog = rfd::FileDialog::new()
             .set_title("Save matching records")
             .add_filter(extension.to_uppercase(), &[extension])
-            .set_file_name(format!("{stem}-matches.{extension}"))
-            .save_file()
-        else {
+            .set_file_name(format!("{stem}-matches.{extension}"));
+        if let Some(dir) = self.path.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir)
+        }
+        let Some(path) = dialog.save_file() else {
             return;
         };
         let path = path.canonicalize().unwrap_or(path);
@@ -324,7 +337,7 @@ fn chips(items: Vec<(usize, El)>) -> El {
     let mut line = row().gap(5.);
     let mut used = 0;
     for (letters, item) in items {
-        let width = letters * 8 + 27;
+        let width = letters * 7 + 27;
         if used > 0 && used + width > 610 {
             all = all.child(std::mem::replace(&mut line, row().gap(5.)));
             used = 0;
@@ -402,7 +415,7 @@ fn condition(s: &State, p: Palette, i: usize, r: &Row) -> El {
                 })
                 .on_input_change(move |s: &mut State, _| {
                     s.active.typed_field(i);
-                    s.find_soon()
+                    s.filter_soon()
                 })
                 .on_submit(|s: &mut State, _| {
                     s.active.panel.menu = None;
@@ -437,7 +450,10 @@ fn condition(s: &State, p: Palette, i: usize, r: &Row) -> El {
                 .on_edit_opt(move |s: &mut State| {
                     s.active.panel.rows.get_mut(i).map(|r| &mut r.value)
                 })
-                .on_input_change(|s: &mut State, _| s.find_soon())
+                .on_input_change(|s: &mut State, _| {
+                    s.active.panel.menu = None;
+                    s.filter_soon()
+                })
                 .on_submit(|s: &mut State, _| {
                     s.active.panel.menu = None;
                     s.search()
@@ -479,7 +495,7 @@ fn condition(s: &State, p: Palette, i: usize, r: &Row) -> El {
                                 r.op = op
                             }
                             s.active.panel.menu = None;
-                            s.search()
+                            s.active.apply()
                         },
                     )
                 })
@@ -508,7 +524,7 @@ fn condition(s: &State, p: Palette, i: usize, r: &Row) -> El {
                             r.field.replace_text(pick.clone())
                         }
                         s.active.panel.menu = None;
-                        s.search()
+                        s.active.apply()
                     },
                 )
             })
@@ -538,7 +554,7 @@ pub fn view(s: &State, p: Palette) -> El {
                 panel.any == any,
                 move |s| {
                     s.active.panel.any = any;
-                    s.search()
+                    s.active.apply()
                 },
             )
             .1,

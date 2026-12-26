@@ -262,8 +262,11 @@ fn panel_builds_a_filter_from_clicks() {
     // Suggestions list the nearest fields first.
     click(&mut rt, "filter-field-0-2");
     assert_eq!(rt.state.active.panel.rows[0].field.text, "where.city");
+    // An unfinished condition must not start a search.
+    let generation = rt.state.generation;
     click(&mut rt, "filter-op-0");
     click(&mut rt, "filter-op-0-2");
+    assert_eq!(rt.state.generation, generation);
     assert_eq!(rt.state.active.panel.rows[0].op, Op::Contains);
     rt.state.active.panel.rows[0].value.replace_text("kan");
     click(&mut rt, "find");
