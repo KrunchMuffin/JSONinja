@@ -369,6 +369,39 @@ test('the app list closes when the status bar it opens from goes away', async ()
     assert.strictEqual(byId('moreAppsPopup').hidden, true);
 });
 
+test('a file holding only 0, false, null or an empty string is a document like any other', async () => {
+    for (const text of ['0', 'false', 'null', '""']) {
+        const { viewer, byId } = await viewerWith();
+        const tab = await openFile(viewer, '/data/a.json', ` ${text}\n`);
+        viewer.updateStatusBar();
+        assert.strictEqual(byId('statusBar').hidden, false, text);
+        assert.strictEqual(byId('statusBarStats').textContent.startsWith('1 line · 0 keys'), true, text);
+        viewer.selectLine(tab, 1);
+        assert.strictEqual(tab.selectedPath, '$', text);
+
+        await viewer.formatCurrentTab();
+        assert.strictEqual(tab.content, text);
+    }
+});
+
+test('a broken file only counts as a document once its fix is applied', async () => {
+    const { viewer } = await viewerWith();
+    const tab = await openFile(viewer, '/data/a.json', '{"a":');
+    tab.content = '{"a":1}';
+    tab.isValid = true; // the live check, while still editing
+    assert.strictEqual(viewer.hasDocument(tab), false);
+
+    viewer.finishEditing(tab);
+    assert.strictEqual(viewer.hasDocument(tab), true);
+});
+
+test('an empty tab has no status bar', async () => {
+    const { viewer, byId } = await viewerWith();
+    viewer.createNewTab();
+    viewer.updateStatusBar();
+    assert.strictEqual(byId('statusBar').hidden, true);
+});
+
 test('both status bar settings default to on, including for saved settings from before', async () => {
     const { viewer } = await viewerWith({
         loadSettings: async () => ({ success: true, settings: { behavior: { showLineNumbers: false } } })

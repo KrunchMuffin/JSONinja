@@ -291,7 +291,7 @@ class JSONViewer {
         document.getElementById('tabContent').addEventListener('click', (e) => {
             const line = e.target.closest('.json-line');
             const tab = this.getActiveTab();
-            if (!line || !tab || !tab.jsonData) return;
+            if (!line || !this.hasDocument(tab)) return;
             const selection = window.getSelection();
             if (selection && !selection.isCollapsed) return;
             this.selectLine(tab, parseInt(line.getAttribute('data-line'), 10));
@@ -474,6 +474,7 @@ class JSONViewer {
             dirty: false,
             lineEnding: '\n',
             jsonData: null,
+            loaded: false,
             isValid: null,
             filePath: null,
             encoding: 'utf-8',
@@ -595,7 +596,7 @@ class JSONViewer {
 
         if (activeTab.editing) {
             this.renderEditor(activeTab, contentDiv);
-        } else if (activeTab.jsonData) {
+        } else if (this.hasDocument(activeTab)) {
             // Check file size and use appropriate rendering method
             const jsonText = JSON.stringify(activeTab.jsonData, null, this.settings.behavior.indentSize || 2);
             const lineCount = jsonText.split('\n').length;
@@ -609,9 +610,6 @@ class JSONViewer {
             } else {
                 this.renderNormalJSON(activeTab, contentDiv);
             }
-        } else if (activeTab.content) {
-            // Valid documents that are just 0, false or null have nothing to draw as a tree
-            this.renderEditor(activeTab, contentDiv);
         }
 
         tabContent.appendChild(contentDiv);
@@ -1323,7 +1321,7 @@ class JSONViewer {
         const bar = document.getElementById('statusBar');
         const tab = this.getActiveTab();
         const { showStatsBar, showPathDisplay } = this.settings.behavior;
-        if (!tab || tab.editing || !tab.jsonData || (!showStatsBar && !showPathDisplay)) {
+        if (!this.hasDocument(tab) || tab.editing || (!showStatsBar && !showPathDisplay)) {
             bar.hidden = true;
             this.setMoreAppsOpen?.(false);
             return;
@@ -1647,7 +1645,7 @@ class JSONViewer {
     }
 
     generateLineNumbers(jsonData, hideNumbers = false) {
-        if (!jsonData) return '';
+        if (jsonData === undefined) return '';
         // Generate line numbers based on actual JSON lines
         const jsonText = JSON.stringify(jsonData, null, this.settings.behavior.indentSize || 2);
         const lines = jsonText.split('\n');
@@ -1815,7 +1813,7 @@ class JSONViewer {
         if (!activeTab) return;
         // Apply what's in the editor first, so edits aren't formatted away
         if (activeTab.editing) this.finishEditing(activeTab);
-        if (activeTab.editing || !activeTab.jsonData || !(await this.canReformat(activeTab))) return;
+        if (activeTab.editing || !this.hasDocument(activeTab) || !(await this.canReformat(activeTab))) return;
 
         const text = JsonFormats.toPlainJson(activeTab.content, activeTab.format, indent);
         // The generated text is LF-only; keep saving with the file's own line endings
@@ -1829,16 +1827,24 @@ class JSONViewer {
         return this.tabs.find(tab => tab.id === this.activeTabId);
     }
 
+    // Whether jsonData holds a document. The data itself can't tell, as a file
+    // may be just 0, false or null, and isValid follows the text being edited
+    hasDocument(tab) {
+        return Boolean(tab?.loaded);
+    }
+
     applyDocument(tab, doc) {
         tab.format = doc.format;
         tab.formatInfo = { records: doc.records, invalid: doc.invalid || [], nonFinite: doc.nonFinite || 0 };
         if (doc.error) {
             tab.jsonData = null;
+            tab.loaded = false;
             tab.isValid = false;
             tab.error = doc.error.message;
             tab.editing = true;
         } else {
             tab.jsonData = doc.data;
+            tab.loaded = true;
             tab.isValid = true;
             tab.error = null;
             tab.editing = false;
@@ -2454,7 +2460,7 @@ class JSONViewer {
         }
 
         const activeTab = this.tabs.find(tab => tab.id === this.activeTabId);
-        if (!activeTab || !activeTab.jsonData) return;
+        if (!this.hasDocument(activeTab)) return;
 
         // Store search query for highlighting during render
         this.currentSearchQuery = query;

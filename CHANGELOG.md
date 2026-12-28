@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.8] - 2026-12-28
+
 ### Added
 - 🧰 **More from DAB Worx** - The start screen lists our other apps, and **More apps** in the status bar opens the same list. JSONinja checks GitHub for changes to the list at most once a day, and only while automatic update checks are on. Turn the list off with **Help > Show More DAB Worx Apps**
 
 ### Changed
 - 🥷 **New app icon** - JSONinja has its own ninja, framed by curly braces, with a simpler version at small sizes so it stays clear in file lists
+
+### Fixed
+- 📄 **Files holding just one value** - A file containing only `0`, `false`, `null` or an empty string had no status bar, and Format, Minify and search did nothing. It now works like any other file
 
 ## [2.5.7] - 2026-12-12
 
