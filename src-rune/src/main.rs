@@ -35,7 +35,7 @@ use tree::Tree;
 
 const DEMO: &str = r#"{
   "workspace": "JSONinja",
-  "version": "3.0.0-beta.3",
+  "version": "3.0.0-beta.4",
   "documents": [
     {"name": "observations.json", "records": 74000000, "indexed": true},
     {"name": "settings.jsonc", "records": 1, "indexed": false}

@@ -13,7 +13,7 @@ ManifestDPIAware true
 !define MUI_UNICON "..\..\src-tauri\icons\icon.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "installer-side.bmp"
 BrandingText "DAB Worx Inc."
-VIProductVersion "3.0.0.3"
+VIProductVersion "3.0.0.4"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "CompanyName" "DAB Worx Inc."
 VIAddVersionKey "LegalCopyright" "DAB Worx Inc."
