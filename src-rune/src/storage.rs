@@ -111,6 +111,7 @@ pub struct Preferences {
     pub recent: Vec<PathBuf>,
     pub auto_update: bool,
     pub dismissed: String,
+    pub more_apps: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -134,6 +135,7 @@ impl Default for Preferences {
             recent: vec![],
             auto_update: true,
             dismissed: String::new(),
+            more_apps: true,
         }
     }
 }

@@ -1,9 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod apps_feed;
 mod desktop;
 mod export;
 mod filter;
 mod filtering;
 mod formats;
+mod more_apps;
 mod records;
 mod storage;
 mod table;

@@ -130,3 +130,9 @@ Beta 1 already indexed plain arrays, so differences in that row are within run-t
 ### Table timings
 
 `benchmark::profile_table` opens the table on a generated fixture and scrolls 600 steps of eight rows. On the same PC with one million records, three runs opened the table in 21–29 ms. A step took 4.4–4.6 ms at the median, 18 ms at the 95th percentile and 33 ms at most.
+
+## More from DAB Worx
+
+**More apps** in the status bar lists our other apps. The list is in the public `KrunchMuffin/dabworx-apps` repository, so it changes without a new build. Rune asks GitHub for it at most once a day, and only while automatic updates are on. **Help > Show more DAB Worx apps** turns the list off.
+
+`src/apps_feed.rs` checks everything in the list, and `more-apps/` holds the copy shown until the first download. The Tauri app has its own copy of `apps_feed.rs` with the same rules, so change both together. In debug builds, `DABWORX_APPS_URL` reads the list from another address, such as a local test server.

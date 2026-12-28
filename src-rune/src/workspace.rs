@@ -7,6 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The panel that lists our other apps
+pub const MORE_APPS: &str = "More apps";
+
 pub(super) struct State {
     // On X11 clipboard ownership lasts only as long as the handle.
     clipboard: Option<arboard::Clipboard>,
@@ -21,6 +24,7 @@ pub(super) struct State {
     pub token: usize,
     pub persistent: bool,
     pub updates: updates::Updates,
+    pub more: more_apps::MoreApps,
     pub installing: bool,
     pub exporting: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     next_id: usize,
@@ -474,6 +478,7 @@ impl State {
             color: TextEdit::default(),
             persistent: false,
             updates: Default::default(),
+            more: Default::default(),
             installing: false,
             exporting: None,
             next_id: 1,
@@ -759,6 +764,23 @@ impl State {
         }
         self.panel = "";
     }
+    /// Whether there are other apps to show, and the user wants to see them
+    pub fn shows_more_apps(&self) -> bool {
+        self.prefs.more_apps && !self.more.entries.is_empty()
+    }
+    pub fn refresh_more_apps(&mut self) {
+        if self.persistent && self.prefs.more_apps && self.prefs.auto_update {
+            self.more.refresh()
+        }
+    }
+    pub fn toggle_more_apps(&mut self) {
+        self.prefs.more_apps = !self.prefs.more_apps;
+        if self.panel == MORE_APPS {
+            self.panel = ""
+        }
+        self.persist();
+        self.refresh_more_apps()
+    }
     pub fn toggle(&mut self, p: &'static str) {
         self.panel = if self.panel == p { "" } else { p };
         if self.panel == "Settings" {
@@ -815,6 +837,10 @@ impl State {
         if self.updates.busy() {
             tx.wake_after(Duration::from_millis(180));
             changed |= self.updates.poll(&self.prefs.dismissed)
+        }
+        if self.more.busy() {
+            tx.wake_after(Duration::from_millis(180));
+            changed |= self.more.poll()
         }
         changed
     }

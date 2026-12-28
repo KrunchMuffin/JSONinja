@@ -930,6 +930,11 @@ fn options(s: &State, p: Palette) -> El {
                         })),
                 );
         }
+        workspace::MORE_APPS => {
+            for entry in &s.more.entries {
+                page = page.child(row().w_full().child(more_app(entry, p)))
+            }
+        }
         "Recent" => {
             if s.prefs.recent.is_empty() {
                 page = page.child(label("Open a document to add it here.", 14., p.dim))
@@ -1133,7 +1138,15 @@ fn options(s: &State, p: Palette) -> El {
                 .center_y()
                 .h(52.)
                 .px(20.)
-                .child(text(s.panel).font(TextStyle::new(19., 660.)).color(p.ink))
+                .child(
+                    text(if s.panel == workspace::MORE_APPS {
+                        s.more.title.clone()
+                    } else {
+                        s.panel.to_owned()
+                    })
+                    .font(TextStyle::new(19., 660.))
+                    .color(p.ink),
+                )
                 .child(space())
                 .child(btn(p, "done", "Done", |s| s.panel = "")),
         )
@@ -1149,6 +1162,39 @@ fn options(s: &State, p: Palette) -> El {
                 })
                 .child(page),
         )
+}
+/// One of our other apps, with room for its description to wrap
+fn more_app(entry: &more_apps::Entry, p: Palette) -> El {
+    let app = entry.app.clone();
+    let mut icon = el().size(32., 32.);
+    if let Some(pixels) = &entry.icon {
+        icon = icon.pixels_fit(pixels, rune::SurfaceFit::Fit)
+    }
+    row()
+        .key(format!("app-{}", app.id))
+        .role("button")
+        .label(app.name.clone())
+        .focusable(true)
+        .w(0.)
+        .grow(1.)
+        .gap(10.)
+        .padding(8.)
+        .radius(6.)
+        .hover_fill(p.well)
+        .child(icon)
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .gap(2.)
+                .child(label(app.name.clone(), 13., p.ink))
+                .child(label(app.description.clone(), 12., p.dim).wrap()),
+        )
+        .on_press(move |s: &mut State| {
+            if let Err(e) = more_apps::open(&app) {
+                s.error = Some(e)
+            }
+        })
 }
 fn status(s: &State, p: Palette) -> El {
     let mut bar = row()
@@ -1225,6 +1271,13 @@ fn status(s: &State, p: Palette) -> El {
             .on_press(|s: &mut State| s.toggle("Encoding")),
     )
     .child(label(if s.codec.crlf { "CRLF" } else { "LF" }, 12., p.dim))
+    .children(s.shows_more_apps().then(|| {
+        label("More apps", 12., p.dim)
+            .key("more-apps")
+            .role("button")
+            .focusable(true)
+            .on_press(|s: &mut State| s.toggle(workspace::MORE_APPS))
+    }))
 }
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let p = Palette::new(&s.prefs);

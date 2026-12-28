@@ -54,6 +54,8 @@ fn init() -> State {
         if s.prefs.auto_update {
             s.updates.check(false)
         }
+        s.more = more_apps::MoreApps::read();
+        s.refresh_more_apps();
         for p in std::env::args_os()
             .skip(1)
             .map(PathBuf::from)
@@ -111,6 +113,7 @@ pub fn launch() {
             )
         }),
         ("settings", |s| s.toggle("Settings")),
+        ("more-apps", |s| s.toggle(workspace::MORE_APPS)),
         ("search", |s| {
             s.field.replace_text("name");
             s.search()
@@ -321,6 +324,16 @@ pub fn menu_items(state: Option<&State>) -> Vec<MenuItem<State>> {
         automatic.checked(s.prefs.auto_update)
     } else {
         automatic
+    });
+    let more = MenuItem::new("Show more DAB Worx apps", |s: &mut State, _| {
+        s.toggle_more_apps()
+    })
+    .id("more-apps")
+    .menu("Help");
+    items.push(if let Some(s) = state {
+        more.checked(s.prefs.more_apps)
+    } else {
+        more
     });
     items.push(MenuItem::separator().menu("Help"));
     items.push(
