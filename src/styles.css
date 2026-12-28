@@ -404,6 +404,97 @@ body {
   white-space: nowrap;
 }
 
+.status-bar-more {
+  flex-shrink: 0;
+  padding: 2px 4px;
+  background: none;
+  border: none;
+  border-radius: 3px;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-bar-more:hover,
+.status-bar-more[aria-expanded="true"] {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+/* Our other apps, on the start screen and above the status bar */
+.more-apps-start {
+  width: min(840px, 100%);
+  margin-top: 56px;
+  padding: 0 24px;
+}
+
+.more-apps-start h3,
+.more-apps-popup h3 {
+  margin-bottom: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.more-apps-start .more-apps-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.more-apps-popup {
+  position: absolute;
+  right: 12px;
+  bottom: 34px;
+  z-index: 20;
+  width: 320px;
+  padding: 12px;
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+
+.more-apps-start[hidden],
+.more-apps-popup[hidden],
+.status-bar-more[hidden] {
+  display: none;
+}
+
+.more-app {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.more-app:hover {
+  background-color: var(--bg-tertiary);
+}
+
+.more-app img {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+}
+
+.more-app strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .json-line.selected-line {
   background-color: var(--bg-tertiary);
 }

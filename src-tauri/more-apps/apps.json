@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "title": "More from DAB Worx",
+  "apps": [
+    {
+      "id": "bucketworx",
+      "name": "BucketWorx",
+      "description": "A desktop client for Amazon S3, Cloudflare R2, Backblaze B2 and more.",
+      "url": "https://bucketworx.com/",
+      "icon": "bucketworx.png"
+    },
+    {
+      "id": "captureworx",
+      "name": "CaptureWorx",
+      "description": "Capture a region, window or scrolling page, then mark it up and share it.",
+      "url": "https://captureworx.app/",
+      "icon": "captureworx.png"
+    },
+    {
+      "id": "commitworx",
+      "name": "CommitWorx",
+      "description": "A visual Git client that shows every branch on one graph.",
+      "url": "https://commitworx.com/",
+      "icon": "commitworx.png"
+    }
+  ]
+}

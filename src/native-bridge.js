@@ -105,6 +105,12 @@
             }
         },
         dismissUpdate: (version) => invoke('dismiss_update', { version }),
-        openReleasesPage: () => invoke('open_releases_page')
+        openReleasesPage: () => invoke('open_releases_page'),
+
+        // Our other apps, or null when the list is turned off. onMoreApps gets
+        // the same thing whenever it changes
+        moreApps: () => invoke('more_apps_list'),
+        onMoreApps: onEvent('more-apps'),
+        openMoreApp: (id) => invoke('open_more_app', { id })
     };
 })();

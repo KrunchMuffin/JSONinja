@@ -342,6 +342,21 @@ test('the status bar follows its settings and hides while editing', async () => 
     assert.strictEqual(byId('statusBar').hidden, true);
 });
 
+test('more apps show when there is a list and hide when it is turned off', async () => {
+    const list = { title: 'More from DAB Worx', apps: [{ id: 'commitworx', name: 'CommitWorx', description: 'Git', icon: 'aWNvbg==' }] };
+    const { calls, byId } = await viewerWith({ moreApps: async () => list });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(byId('moreAppsStart').hidden, false);
+    assert.strictEqual(byId('moreAppsBtn').hidden, false);
+    assert.strictEqual(byId('moreAppsStartTitle').textContent, 'More from DAB Worx');
+
+    const announce = calls.filter((call) => call.name === 'onMoreApps').at(-1).args[0];
+    announce(null, null);
+    assert.strictEqual(byId('moreAppsStart').hidden, true);
+    assert.strictEqual(byId('moreAppsBtn').hidden, true);
+    assert.strictEqual(byId('moreAppsPopup').hidden, true);
+});
+
 test('both status bar settings default to on, including for saved settings from before', async () => {
     const { viewer } = await viewerWith({
         loadSettings: async () => ({ success: true, settings: { behavior: { showLineNumbers: false } } })

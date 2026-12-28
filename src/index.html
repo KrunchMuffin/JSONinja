@@ -114,7 +114,17 @@
                         <button class="btn-secondary" id="welcomePasteBtn">Paste
                             JSON</button>
                     </div>
+                    <section class="more-apps-start" id="moreAppsStart" aria-labelledby="moreAppsStartTitle" hidden>
+                        <h3 id="moreAppsStartTitle"></h3>
+                        <div class="more-apps-list" id="moreAppsStartList"></div>
+                    </section>
                 </div>
+
+                <!-- The same apps, opened from the status bar -->
+                <section class="more-apps-popup" id="moreAppsPopup" aria-labelledby="moreAppsPopupTitle" hidden>
+                    <h3 id="moreAppsPopupTitle"></h3>
+                    <div class="more-apps-list" id="moreAppsPopupList"></div>
+                </section>
 
                 <!-- Path of the clicked line, and the document's size and counts -->
                 <div class="status-bar" id="statusBar" hidden>
@@ -122,6 +132,8 @@
                         <span id="statusBarPathText"></span>
                     </button>
                     <span class="status-bar-stats" id="statusBarStats"></span>
+                    <button class="status-bar-more" id="moreAppsBtn" type="button" aria-expanded="false"
+                        aria-controls="moreAppsPopup" hidden>More apps</button>
                 </div>
             </section>
         </main>

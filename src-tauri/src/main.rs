@@ -1,7 +1,9 @@
 // Hide the console window on Windows release builds
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps_feed;
 mod files;
+mod more_apps;
 #[cfg(windows)]
 mod registry;
 mod updates;
@@ -338,6 +340,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 .checked(updates::load_settings(app).auto_check)
                 .build(app)?,
         )
+        .item(
+            &CheckMenuItemBuilder::with_id("more-apps", "Show More DAB Worx Apps")
+                .checked(more_apps::is_shown(app))
+                .build(app)?,
+        )
         .separator()
         .text("about", "About JSONinja")
         .build()?;
@@ -392,6 +399,10 @@ fn handle_menu(app: &AppHandle, id: &str) {
             updates::toggle_auto_check(app);
             refresh_menu(app);
         }
+        "more-apps" => {
+            more_apps::toggle(app);
+            refresh_menu(app);
+        }
         "about" => show_info(
             app,
             "About JSONinja",
@@ -426,6 +437,17 @@ fn frontend_ready(app: AppHandle) {
     if updates::load_settings(&app).auto_check {
         tauri::async_runtime::spawn(updates::check(app.clone(), false));
     }
+    more_apps::refresh(&app);
+}
+
+#[tauri::command]
+fn more_apps_list(app: AppHandle) -> Option<apps_feed::AppList> {
+    more_apps::list(&app)
+}
+
+#[tauri::command]
+fn open_more_app(app: AppHandle, id: String) {
+    more_apps::open(&app, &id);
 }
 
 #[tauri::command]
@@ -627,6 +649,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
         .manage(updates::Downloaded::default())
+        .manage(more_apps::Lock::default())
         .setup(|app| {
             let handle = app.handle();
             if let Some(window) = app.get_webview_window("main") {
@@ -665,7 +688,9 @@ fn main() {
             download_update,
             install_update,
             dismiss_update,
-            open_releases_page
+            open_releases_page,
+            more_apps_list,
+            open_more_app
         ])
         .build(tauri::generate_context!())
         .expect("error while building JSONinja");
