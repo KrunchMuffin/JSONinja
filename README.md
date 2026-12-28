@@ -98,6 +98,12 @@ Get the latest version from the **[Releases page](../../releases/latest)**:
 2. Make executable: `chmod +x JSONinja*.AppImage`
 3. Run it: `./JSONinja*.AppImage`
 
+### Try the 3.0 beta
+
+JSONinja 3.0 is a rebuild on Rune, made for very large files. It adds a table view, and a record filter that saves matches as JSON, JSON Lines or CSV.
+
+**[Download the 3.0 beta](../../releases/tag/rune-beta)** for Windows, macOS or Linux. It installs next to the stable version, with its own settings and updates. Keep backup copies of important files while testing. The Mac and Linux builds have had little hands-on use so far.
+
 [View All Releases](../../releases) | [Report Issues](../../issues)
 
 ### Privacy
