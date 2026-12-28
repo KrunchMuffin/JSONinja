@@ -327,6 +327,7 @@ class JSONViewer {
         if (window.nativeAPI) {
             // Before onFileOpened, which tells the backend the page is ready and starts the update check
             this.bindUpdateBanner();
+            this.bindMoreApps();
 
             window.nativeAPI.onFileOpened((event, data) => {
                 
@@ -1324,6 +1325,7 @@ class JSONViewer {
         const { showStatsBar, showPathDisplay } = this.settings.behavior;
         if (!tab || tab.editing || !tab.jsonData || (!showStatsBar && !showPathDisplay)) {
             bar.hidden = true;
+            this.setMoreAppsOpen?.(false);
             return;
         }
 
@@ -2755,6 +2757,60 @@ class JSONViewer {
     }
 
 
+
+    // Our other apps: a quiet row on the start screen, and the same list
+    // behind "More apps" in the status bar
+    bindMoreApps() {
+        const popup = document.getElementById('moreAppsPopup');
+        const button = document.getElementById('moreAppsBtn');
+        const setOpen = this.setMoreAppsOpen = (open) => {
+            popup.hidden = !open;
+            button.setAttribute('aria-expanded', String(open));
+        };
+        button.addEventListener('click', () => setOpen(popup.hidden));
+        document.addEventListener('click', (e) => {
+            if (!popup.hidden && !popup.contains(e.target) && e.target !== button) setOpen(false);
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !popup.hidden) {
+                setOpen(false);
+                button.focus();
+            }
+        });
+
+        const show = (value) => {
+            const list = value?.apps?.length ? value : null;
+            if (!list) setOpen(false);
+            button.hidden = !list;
+            document.getElementById('moreAppsStart').hidden = !list;
+            for (const place of ['Start', 'Popup']) {
+                document.getElementById(`moreApps${place}Title`).textContent = list ? list.title : '';
+                document.getElementById(`moreApps${place}List`)
+                    .replaceChildren(...(list ? list.apps.map((app) => this.moreAppLink(app)) : []));
+            }
+        };
+        window.nativeAPI.onMoreApps((event, list) => show(list));
+        window.nativeAPI.moreApps().then(show);
+    }
+
+    // Built from text and an embedded image only, never from markup in the list
+    moreAppLink(app) {
+        const link = document.createElement('button');
+        link.type = 'button';
+        link.className = 'more-app';
+        const icon = document.createElement('img');
+        icon.src = `data:image/png;base64,${app.icon}`;
+        icon.alt = '';
+        const name = document.createElement('strong');
+        name.textContent = app.name;
+        const description = document.createElement('span');
+        description.textContent = app.description;
+        const text = document.createElement('span');
+        text.append(name, description);
+        link.append(icon, text);
+        link.addEventListener('click', () => window.nativeAPI.openMoreApp(app.id));
+        return link;
+    }
 
     showWelcome() {
         document.getElementById('welcome').style.display = 'flex';
