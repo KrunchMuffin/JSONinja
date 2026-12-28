@@ -838,6 +838,9 @@ impl State {
             tx.wake_after(Duration::from_millis(180));
             changed |= self.updates.poll(&self.prefs.dismissed)
         }
+        if self.more.busy() && !(self.prefs.more_apps && self.prefs.auto_update) {
+            self.more.cancel()
+        }
         if self.more.busy() {
             tx.wake_after(Duration::from_millis(180));
             changed |= self.more.poll()

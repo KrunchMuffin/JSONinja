@@ -5,7 +5,11 @@ use crate::apps_feed::{AppList, FEED, MoreApp, Saved, now, tagged};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
     time::Duration,
 };
 
@@ -21,6 +25,7 @@ pub struct MoreApps {
     pub entries: Vec<Entry>,
     saved: Saved,
     task: Option<Receiver<Result<AppList, String>>>,
+    stop: Arc<AtomicBool>,
 }
 impl Default for MoreApps {
     fn default() -> Self {
@@ -69,7 +74,7 @@ fn feed() -> String {
     }
     FEED.into()
 }
-fn download() -> Result<AppList, String> {
+fn download(stop: &AtomicBool) -> Result<AppList, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
         .max_redirects(0)
@@ -79,6 +84,9 @@ fn download() -> Result<AppList, String> {
         .into();
     let feed = feed();
     AppList::load(|name, limit| {
+        if stop.load(Ordering::Relaxed) {
+            return Err("turned off".into());
+        }
         let mut response = agent
             .get(format!("{feed}{name}"))
             .call()
@@ -109,6 +117,7 @@ impl MoreApps {
                 .collect(),
             saved,
             task: None,
+            stop: Default::default(),
         }
     }
     pub fn read() -> Self {
@@ -139,9 +148,16 @@ impl MoreApps {
         self.store();
         let (tx, rx) = mpsc::channel();
         self.task = Some(rx);
+        self.stop = Default::default();
+        let stop = self.stop.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(download());
+            let _ = tx.send(download(&stop));
         });
+    }
+    /// Makes no further requests, and drops whatever has arrived
+    pub fn cancel(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.task = None
     }
     /// Failures stay quiet: the last good list, or the built-in one, stays.
     pub fn poll(&mut self) -> bool {
@@ -201,4 +217,16 @@ fn opens_from_the_status_bar_and_can_be_turned_off() {
 
     let rt = start(State::toggle_more_apps);
     assert!(rt.find("more-apps").is_none());
+}
+
+#[test]
+fn turning_it_off_stops_a_download() {
+    let mut more = MoreApps::default();
+    let (tx, rx) = mpsc::channel();
+    more.task = Some(rx);
+    let stop = more.stop.clone();
+    more.cancel();
+    assert!(!more.busy());
+    assert!(tx.send(Ok(AppList::built_in())).is_err());
+    assert_eq!(download(&stop).unwrap_err(), "turned off");
 }
