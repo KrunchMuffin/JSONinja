@@ -6,18 +6,23 @@ Website: [jsoninja.dabworx.com](https://jsoninja.dabworx.com)
 
 <table>
   <tr>
-    <th colspan="2" align="left">More apps from DAB Worx</th>
+    <th colspan="3" align="left">More apps from DAB Worx</th>
   </tr>
   <tr>
-    <td width="50%" valign="top">
+    <td width="33%" valign="top">
       <a href="https://bucketworx.com/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja"><img src="https://dabworx.com/bucketworx-icon.webp" width="48" height="48" align="left" alt="BucketWorx icon"></a>
-      <strong><a href="https://bucketworx.com/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja">BucketWorx</a></strong>, free public beta<br>
+      <strong><a href="https://bucketworx.com/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja">BucketWorx</a></strong><br>
       An S3 client for Windows, macOS and Linux. Manage buckets on Amazon S3, Cloudflare R2, Backblaze B2, Wasabi and MinIO from a desktop app, a CLI, or an MCP server for AI agents.
     </td>
-    <td width="50%" valign="top">
+    <td width="33%" valign="top">
       <a href="https://captureworx.app/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja"><img src="https://dabworx.com/captureworx-icon.webp" width="48" height="48" align="left" alt="CaptureWorx icon"></a>
-      <strong><a href="https://captureworx.app/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja">CaptureWorx</a></strong>, public beta<br>
+      <strong><a href="https://captureworx.app/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja">CaptureWorx</a></strong><br>
       A screenshot tool for Windows, macOS and Linux. Capture a region, a window or a whole scrolling page, mark it up with arrows, numbered steps and blur, then copy, save or share it.
+    </td>
+    <td width="33%" valign="top">
+      <a href="https://commitworx.com/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja"><img src="https://dabworx.com/commitworx-icon.webp" width="48" height="48" align="left" alt="CommitWorx icon"></a>
+      <strong><a href="https://commitworx.com/?utm_source=github&utm_medium=readme&utm_campaign=jsoninja">CommitWorx</a></strong><br>
+      A visual Git client for Windows, macOS and Linux. Follow your branches on one graph, work on several at once in separate folders, and review changes line by line before you push.
     </td>
   </tr>
 </table>
@@ -108,7 +113,7 @@ JSONinja 3.0 is a rebuild on Rune, made for very large files. It adds a table vi
 
 ### Privacy
 
-JSONinja sends nothing about you or your files anywhere. Its only connection is to GitHub, to check for a new version when it starts; you can turn this off in the Help menu. Details are in the [privacy policy](https://jsoninja.dabworx.com/#privacy).
+JSONinja sends nothing about you or your files anywhere. Its only connection is to GitHub, to check for a new version when it starts and, at most once a day, for changes to its list of other DAB Worx apps. Turning off **Check for Updates Automatically** in the Help menu stops both. Links in that list tell our websites that the visit came from JSONinja. Details are in the [privacy policy](https://jsoninja.dabworx.com/#privacy).
 
 ## Building from Source
 
