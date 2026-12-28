@@ -916,11 +916,7 @@ fn options(s: &State, p: Palette) -> El {
                 ))
                 .child(line(p))
                 .child(label("DAB Worx Inc.   ·   MIT License", 13., p.dim))
-                .child(label(
-                    "Icons by Icons-Land   ·   JSON5 parsing by json5",
-                    13.,
-                    p.dim,
-                ))
+                .child(label("JSON5 parsing by json5", 13., p.dim))
                 .child(
                     row()
                         .gap(8.)
