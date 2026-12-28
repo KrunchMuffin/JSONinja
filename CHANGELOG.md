@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- 🥷 **New app icon** - JSONinja has its own ninja, framed by curly braces, with a simpler version at small sizes so it stays clear in file lists
+
 ## [2.5.7] - 2026-12-12
 
 ### Security
