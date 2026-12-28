@@ -28,11 +28,37 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+Var Moved
+
+; Put the previous app back when the new one could not be written.
+Function .onInstFailed
+  StrCmp $Moved 1 0 done
+  IfFileExists "$INSTDIR\jsoninja-rune.old" 0 done
+    Delete "$INSTDIR\jsoninja-rune.exe"
+    Rename "$INSTDIR\jsoninja-rune.old" "$INSTDIR\jsoninja-rune.exe"
+  done:
+FunctionEnd
+
 Section "Install"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   SetOverwrite on
+  ; Windows can keep a closed Rune's process, and its locked exe, for minutes. A locked exe can
+  ; still be renamed, so move it aside. The app deletes the leftover on a later start.
+  Delete "$INSTDIR\jsoninja-rune.old"
+  ClearErrors
+  IfFileExists "$INSTDIR\jsoninja-rune.exe" 0 +2
+    Rename "$INSTDIR\jsoninja-rune.exe" "$INSTDIR\jsoninja-rune.old"
+  IfErrors failed
+  StrCpy $Moved 1
   File "${SIGNED_EXE}"
+  IfErrors 0 copied
+  failed:
+    MessageBox MB_OK|MB_ICONSTOP "Setup could not replace JSONinja Rune. Close it, wait a few minutes and try again." /SD IDOK
+    Abort
+  copied:
+  StrCpy $Moved 0
+  Delete "$INSTDIR\jsoninja-rune.old"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\jsoninja-rune.exe"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${APP}"
@@ -57,6 +83,7 @@ Section "Uninstall"
   IfErrors 0 +3
     MessageBox MB_OK|MB_ICONSTOP "Close JSONinja Rune and try again." /SD IDOK
     Abort
+  Delete "$INSTDIR\jsoninja-rune.old"
   Delete "$SMPROGRAMS\${APP}.lnk"
   DeleteRegKey HKCU "${UNINSTALL}"
   Delete "$INSTDIR\Uninstall.exe"

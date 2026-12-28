@@ -87,6 +87,14 @@ pub fn launch() {
     if !rune::is_headless() && !rune::single_instance(ID) {
         return;
     }
+    // Setup moves a locked previous version here.
+    #[cfg(windows)]
+    if !rune::is_headless()
+        && let Ok(exe) = std::env::current_exe()
+        && exe.file_name().is_some_and(|n| n == "jsoninja-rune.exe")
+    {
+        let _ = std::fs::remove_file(exe.with_extension("old"));
+    }
     let mut spec = AppSpec::new("JSONinja", (1180., 790.), init, view);
     spec.min_size = Some((900., 540.));
     spec.scenes = &[

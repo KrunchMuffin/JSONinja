@@ -58,5 +58,13 @@ jobs:
           Assert-RuneSignature "$root/jsoninja-rune.exe"
           Assert-RuneSignature "$root/Uninstall.exe"
           if ((Get-FileHash "$root/jsoninja-rune.exe").Hash -ne (Get-FileHash portable/jsoninja-rune.exe).Hash) { throw 'Installed binary differs' }
+          # Map the installed app as a closed process that Windows has not finished would.
+          Add-Type -Namespace Win -Name Kernel -MemberDefinition '[DllImport("kernel32", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryEx(string file, IntPtr reserved, uint flags); [DllImport("kernel32")] public static extern bool FreeLibrary(IntPtr module);'
+          $lock = [Win.Kernel]::LoadLibraryEx("$root/jsoninja-rune.exe".Replace('/', '\'), [IntPtr]::Zero, 0x20)
+          if ($lock -eq [IntPtr]::Zero) { throw 'Could not map the installed app' }
+          $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait -WindowStyle Hidden
+          if ($setup.ExitCode -ne 0 -or !(Test-Path "$root/jsoninja-rune.old")) { throw 'Update over a locked app failed' }
+          if ((Get-FileHash "$root/jsoninja-rune.exe").Hash -ne (Get-FileHash portable/jsoninja-rune.exe).Hash) { throw 'Updated binary differs' }
+          [void][Win.Kernel]::FreeLibrary($lock)
           $remove = Start-Process -FilePath "$root/Uninstall.exe" -ArgumentList '/S' -PassThru -Wait -WindowStyle Hidden
           if ($remove.ExitCode -ne 0 -or (Test-Path $key) -or (Test-Path "$root/jsoninja-rune.exe")) { throw 'Uninstall failed' }

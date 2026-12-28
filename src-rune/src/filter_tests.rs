@@ -300,8 +300,23 @@ fn closing_releases_mapped_files() {
         s.load(&path);
         s.search();
     }
+    #[cfg(windows)]
+    let claimed = {
+        let id = format!("jsoninja-rune-test-{}", std::process::id());
+        assert!(rune::single_instance(&id));
+        move || {
+            fs::read_dir(r"\\.\pipe\")
+                .unwrap()
+                .flatten()
+                .any(|p| p.file_name().to_string_lossy().contains(&id))
+        }
+    };
+    #[cfg(windows)]
+    assert!(claimed());
     assert!(s.allow_exit());
     s.release_files();
+    #[cfg(windows)]
+    assert!(!claimed(), "a closing app still answers new launches");
     for name in ["a.json", "b.json"] {
         // Workers notice the closed channel at their next batch.
         let path = dir.path().join(name);

@@ -711,6 +711,9 @@ impl State {
         for d in &mut self.tabs {
             d.records = None
         }
+        // Let the next launch, such as an update, start without waiting for this process to end.
+        #[cfg(not(target_os = "macos"))]
+        rune::release_instance();
     }
     pub fn allow_exit(&mut self) -> bool {
         if self.installing {
