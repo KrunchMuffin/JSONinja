@@ -40,26 +40,51 @@ fn slug(text: &str) -> bool {
 }
 
 /// Only characters an ordinary web address needs, so nothing is left for a
-/// shell or a browser to read differently
+/// shell or a browser to read differently, after a complete host name
 fn link(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?']).next().unwrap_or_default();
     url.len() <= 200
-        && url.strip_prefix("https://").is_some_and(|rest| {
-            rest.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && rest
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-._~/?=&%".contains(&b))
+        && host.contains('.')
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~/?=&%".contains(&b))
 }
 
+/// A complete PNG of up to 512 pixels a side: every part is there, through to
+/// the end marker
 fn png(bytes: &[u8]) -> bool {
-    let side = |at: usize| {
+    let number = |at: usize| {
         bytes
             .get(at..at + 4)
             .map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap()))
     };
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && (1..=512).contains(&side(16))
-        && (1..=512).contains(&side(20))
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.get(12..16) != Some(b"IHDR")
+        || !(1..=512).contains(&number(16))
+        || !(1..=512).contains(&number(20))
+    {
+        return false;
+    }
+    let (mut at, mut pixels) = (8, false);
+    while let Some(kind) = bytes.get(at + 4..at + 8) {
+        // Length, name and checksum surround each part's data
+        let next = at + 12 + number(at) as usize;
+        if kind == b"IEND" {
+            return pixels && next == bytes.len();
+        }
+        pixels |= kind == b"IDAT";
+        at = next;
+    }
+    false
 }
 
 impl AppList {
@@ -68,8 +93,9 @@ impl AppList {
         if list.version != 1 || !plain(&list.title, 40) || list.apps.len() > MAX_APPS {
             return Err("Unsupported app list".into());
         }
-        for app in &list.apps {
+        for (i, app) in list.apps.iter().enumerate() {
             if !slug(&app.id)
+                || list.apps[..i].iter().any(|other| other.id == app.id)
                 || !plain(&app.name, 40)
                 || !plain(&app.description, 120)
                 || !link(&app.url)
@@ -175,6 +201,10 @@ mod tests {
             "file:///C:/Windows",
             "https://",
             "https://good.com@bad.com/",
+            "https://example%.com/",
+            "https://example.com%/",
+            "https://example..com/",
+            "https://localhost/",
             "https://example.com/\" & calc",
             "https://example.com/a b",
             "ms-settings:about",
@@ -190,6 +220,7 @@ mod tests {
         ] {
             assert!(with("icon", icon).is_err(), "{icon}");
         }
+        assert!(with("id", "commitworx").is_err(), "shared id");
         assert!(with("name", "").is_err());
         assert!(with("name", "two\nlines").is_err());
         assert!(with("description", &"x".repeat(121)).is_err());
@@ -212,7 +243,9 @@ mod tests {
         let good = include_bytes!("../more-apps/bucketworx.png").to_vec();
         assert!(serve(Ok(good.clone())).is_ok());
         assert!(serve(Ok(b"<svg/>".to_vec())).is_err());
-        assert!(serve(Ok(good[..12].to_vec())).is_err());
+        for end in [12, 24, 40, good.len() / 2, good.len() - 1] {
+            assert!(serve(Ok(good[..end].to_vec())).is_err(), "cut at {end}");
+        }
         assert!(serve(Err("404".into())).is_err());
         let mut huge = good;
         huge[16..20].copy_from_slice(&60_000u32.to_be_bytes());

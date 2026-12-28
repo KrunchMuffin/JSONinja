@@ -1325,6 +1325,7 @@ class JSONViewer {
         const { showStatsBar, showPathDisplay } = this.settings.behavior;
         if (!tab || tab.editing || !tab.jsonData || (!showStatsBar && !showPathDisplay)) {
             bar.hidden = true;
+            this.setMoreAppsOpen?.(false);
             return;
         }
 
@@ -2762,7 +2763,7 @@ class JSONViewer {
     bindMoreApps() {
         const popup = document.getElementById('moreAppsPopup');
         const button = document.getElementById('moreAppsBtn');
-        const setOpen = (open) => {
+        const setOpen = this.setMoreAppsOpen = (open) => {
             popup.hidden = !open;
             button.setAttribute('aria-expanded', String(open));
         };

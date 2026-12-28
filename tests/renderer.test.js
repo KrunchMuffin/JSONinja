@@ -357,6 +357,18 @@ test('more apps show when there is a list and hide when it is turned off', async
     assert.strictEqual(byId('moreAppsPopup').hidden, true);
 });
 
+test('the app list closes when the status bar it opens from goes away', async () => {
+    const { viewer, byId } = await viewerWith();
+    const tab = await openFile(viewer, '/data/a.json', '{"a":1}');
+    viewer.setMoreAppsOpen(true);
+    viewer.updateStatusBar();
+    assert.strictEqual(byId('moreAppsPopup').hidden, false);
+
+    tab.editing = true;
+    viewer.updateStatusBar();
+    assert.strictEqual(byId('moreAppsPopup').hidden, true);
+});
+
 test('both status bar settings default to on, including for saved settings from before', async () => {
     const { viewer } = await viewerWith({
         loadSettings: async () => ({ success: true, settings: { behavior: { showLineNumbers: false } } })

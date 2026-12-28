@@ -97,7 +97,11 @@ fn feed() -> String {
     FEED.into()
 }
 
-fn download() -> Result<AppList, String> {
+fn wanted(app: &AppHandle) -> bool {
+    is_shown(app) && updates::load_settings(app).auto_check
+}
+
+fn download(app: &AppHandle) -> Result<AppList, String> {
     // The updater does the same before its own first request
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
@@ -111,6 +115,10 @@ fn download() -> Result<AppList, String> {
         .map_err(|e| e.to_string())?;
     let feed = feed();
     AppList::load(|name, limit| {
+        // Either switch may have been turned off since the last request
+        if !wanted(app) {
+            return Err("turned off".into());
+        }
         let response = client
             .get(format!("{feed}{name}"))
             .send()
@@ -133,13 +141,13 @@ fn download() -> Result<AppList, String> {
 /// Fetches a newer list in the background if one is due. Failures stay quiet:
 /// the last good list, or the built-in one, stays in place.
 pub fn refresh(app: &AppHandle) {
-    let stored = read(app);
-    if !stored.show || !updates::load_settings(app).auto_check || !stored.saved.due(now()) {
+    if !wanted(app) || !read(app).saved.due(now()) {
         return;
     }
     change(app, |stored| stored.saved.checked = now());
     let app = app.clone();
-    std::thread::spawn(move || match download() {
+    std::thread::spawn(move || match download(&app) {
+        Ok(_) if !wanted(&app) => {}
         Ok(new) => {
             change(&app, |stored| stored.saved.list = Some(new));
             let _ = app.emit("more-apps", list(&app));
